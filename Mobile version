@@ -44,6 +44,10 @@ do
     end
 end
 C.isDelta = string.find(string.lower(C.name), "delta", 1, true) ~= nil
+-- Arceus X / Arceus X NEO (Android only): its function set is smaller and some calls (full memory scans, generated sound/picture files,
+-- the teleport + queue_on_teleport rejoin) have taken the whole Roblox app down, so it gets the careful profile (see CRASH GUARD).
+C.isArceus = string.find(string.lower(C.name), "arceus", 1, true) ~= nil
+    or (env.is_arceus_x ~= nil) or (env.ArceusX ~= nil) or (env.arceus ~= nil)
 -- name differences between executors: every function the script uses gets one common name
 pcall(function()
     if env.getcustomasset == nil then env.getcustomasset = env.getsynasset or env.get_custom_asset end
@@ -110,7 +114,7 @@ do
         { "writefile + getcustomasset (sounds and textures)",  type(writefile) == "function" and type(getcustomasset or getsynasset) == "function", false },
         { "request / http_request (updates)",                  type(request or http_request) == "function", false },
     }
-    local report = "[VR Hands No-VR] Executor: " .. tostring(C.name) .. (C.isDelta and "  (Delta: mobile mode is suggested)" or "") .. "\nExecutor check:\n"
+    local report = "[VR Hands No-VR] Executor: " .. tostring(C.name) .. (C.isDelta and "  (Delta: mobile mode is suggested)" or "") .. (C.isArceus and "  (Arceus X: careful mode)" or "") .. "\nExecutor check:\n"
     for _, c in ipairs(checks) do
         report = report .. ("  [%s] %s\n"):format(c[2] and "+" or "-", c[1])
     end
@@ -258,12 +262,15 @@ do
     end
     function SAFE.write(f, t) pcall(function() if EXEC.writefile then EXEC.writefile(f, t) end end) end
     local prev, badtxt = rd(SAFE.cur), rd(SAFE.badf) or ""
-    if prev and prev ~= "" and prev ~= "ok" then
+    if prev and prev ~= "" and prev ~= "ok" and prev ~= "rejoin" then   -- ("rejoin" = the normal teleport that brought us here)
         badtxt = badtxt .. prev .. "\n"   -- the last run died inside this step
         SAFE.write(SAFE.badf, badtxt)
         SAFE.crashed = prev
     end
     for w in string.gmatch(badtxt, "[^\n]+") do SAFE.bad[w] = true end
+    if EXEC.isArceus then   -- careful profile: no generated sounds / picture files, and no full memory scan unless nothing else worked
+        SAFE.bad.sfx, SAFE.bad.asset = true, true
+    end
     function SAFE.ok(stage) return not SAFE.bad[stage] end
     function SAFE.try(stage, fn, ...)
         if SAFE.bad[stage] then return false, "skipped (crashed last time)" end
@@ -1802,7 +1809,7 @@ task.spawn(function()
     Boot.stage("Scanning the game for VR input...")
 
     -- one pass over the game's objects (the old code did two). A VR module table wins over the bare input table.
-    local gcRuns = 0
+    local gcRuns = EXEC.isArceus and 3 or 0   -- Arceus: no getgc(true) sweep at first (it is allowed once later, see scanLoop)
     local function scanOnce()
         local fallback
         local found = false
@@ -1918,6 +1925,7 @@ task.spawn(function()
                 while not vrm and os.clock() - t1 < 180 and tries < 12 do
                     task.wait(8)
                     tries = tries + 1
+                    if EXEC.isArceus and tries == 6 then gcRuns = 2 end   -- last resort: one full sweep (guarded; skipped for good if it ever crashed)
                     pcall(scanOnce)
                 end
                 if Input then patchGrab() end
@@ -12399,7 +12407,7 @@ local lt = 1 + rnd:NextNumber() * 1.4
 
         do   -- ===== GRAPHICS: quality (Ultra .. Potato) and textures (High .. Potato), saved between sessions =====
         local HttpService = game:GetService("HttpService")
-        local G = { file = "NoVR_Graphics.json", level = "Default", tex = "High", ov = {}, live = false, token = 0, stripped = {} }
+        local G = { file = "NoVR_Graphics.json", level = "Low", tex = "Low", ov = {}, live = false, token = 0, stripped = {} }
         G.texOrig = setmetatable({}, { __mode = "k" })
         G.partOrig = setmetatable({}, { __mode = "k" })
         G.fxOrig = setmetatable({}, { __mode = "k" })
@@ -13112,7 +13120,7 @@ local lt = 1 + rnd:NextNumber() * 1.4
                     if G then G.setLevel("Low") G.setTex("Low") end
                     if fromPicker then S.pop.flat = true end   -- flat menus instead of the 3D ones
                 else
-                    if G then G.setLevel("Default") G.setTex("High") end
+                    if G then G.setLevel("Ultra") G.setTex("High") end   -- high-end: Ultra graphics, the best textures
                 end
             end)
         end
@@ -13198,8 +13206,8 @@ local lt = 1 + rnd:NextNumber() * 1.4
                     end)
                 end)
             end
-            choice(0.035, "Low-end device", "Phones, tablets and weak PCs.\n\nFlat menus, Low graphics and textures, and a lighter dome intro with fewer objects and effects.", "low", IS_MOBILE)
-            choice(0.515, "High-end device", "Gaming PCs and strong laptops.\n\n3D menus, your game's own graphics, High textures, and the full dome intro with everything being pulled in.", "high", not IS_MOBILE)
+            choice(0.035, "Low-end PC", "Older or weaker PCs and laptops.\n\nFlat menus, Low graphics and textures, and a lighter dome intro with fewer objects and effects.", "low", IS_MOBILE)
+            choice(0.515, "High-end PC", "Gaming PCs and strong laptops.\n\n3D menus, ULTRA graphics with the best textures, and the full dome intro with everything being pulled in.", "high", not IS_MOBILE)
         end
         function S.showTutorial(onDone)
             S.tutShowing = true
@@ -27786,7 +27794,28 @@ local function wrapSelf(src)
     return "local NOVR_SELF = " .. string.format("%q", src) .. "\n" .. src
 end
 
-if C.queue then
+-- Rejoin guard: the marker "rejoin" is written before the teleport and cleared by the script itself once it is running again after the
+-- rejoin. If the script is started again and the marker is still there, the rejoin crashed this executor or never brought the script back,
+-- so from then on the script runs right here without rejoining (Delete NoVR_bad.txt to try the rejoin again).
+local rejoinBad = false
+do
+    local env = (getgenv and getgenv()) or _G
+    local function rd(f)
+        local ok, r = pcall(function() if env.isfile and env.readfile and env.isfile(f) then return env.readfile(f) end end)
+        return ok and type(r) == "string" and r or nil
+    end
+    local prev, badtxt = rd("NoVR_safe.txt"), rd("NoVR_bad.txt") or ""
+    if prev == "rejoin" then
+        badtxt = badtxt .. "rejoin\n"
+        pcall(function() if env.writefile then env.writefile("NoVR_bad.txt", badtxt) end end)
+    end
+    rejoinBad = string.find("\n" .. badtxt, "\nrejoin\n", 1, true) ~= nil
+    if C.queue and not rejoinBad then
+        pcall(function() if env.writefile then env.writefile("NoVR_safe.txt", "rejoin") end end)
+    end
+end
+
+if C.queue and not rejoinBad then
     C.queue(wrapSelf(hrs))
     pcall(function()
         game:GetService("StarterGui"):SetCore("SendNotification", {
@@ -27797,7 +27826,16 @@ if C.queue then
     end)
     TeleportService:Teleport(game.PlaceId, Players.LocalPlayer)
 else
-    -- no way to carry the script across a teleport, so just run it now
+    -- no way to carry the script across a teleport (or the rejoin did not work last time), so just run it now
+    if rejoinBad then
+        pcall(function()
+            game:GetService("StarterGui"):SetCore("SendNotification", {
+                Title = "No-VR",
+                Text = "Running without the rejoin (the rejoin did not work on this executor last time).",
+                Duration = 8,
+            })
+        end)
+    end
     task.spawn(function()
         local f, err = (C.loadstring or loadstring or load)(wrapSelf(hrs))
         if f then
