@@ -77,7 +77,7 @@ local UPDATE_URL = "https://raw.githubusercontent.com/ChadTRADEMARK/vrhands-PCVR
 --   2.0.4 -> 2.0.5 ... 2.0.12 -> 2.1.0 ... 2.1.12 -> 2.2.0 ... 2.12.12 -> 3.0.0
 -- Your Discord/status feed ("version" in status.json) should use the same pattern, and the script
 -- compares versions as NUMBERS (so 2.0.12 is newer than 2.0.4, and 2.1.0 is newer than 2.0.12).
-local SCRIPT_VERSION = "2.2.2"
+local SCRIPT_VERSION = "2.0.10"
 -- Optional: RAW link to a small JSON file YOU host. It feeds the Banwave / Key system / Script rows.
 -- Leave "" to skip. Example file:
 --   { "banwave": "clear", "banwave_note": "No wave reported",
@@ -94,7 +94,7 @@ local ROLES_URL = "https://raw.githubusercontent.com/ChadTRADEMARK/vrhands-PCVR-
 -- (new SCRIPT_VERSION, or any change to the file) it shows a 5 second countdown, then restarts
 -- itself with the new version. The player can press CANCEL on the countdown.
 local AUTO_UPDATE = true
-local AUTO_UPDATE_SECONDS = 20   -- how often to check (minimum 10)
+local AUTO_UPDATE_SECONDS = 120   -- how often to check (minimum 10)
 
 do
     -- The only hard requirement is SOME way to hook the game's metatable.
@@ -245,6 +245,36 @@ do
     IS_MOBILE = true   -- MOBILE BUILD: always the touch layout
 end
 
+-- ============ CRASH GUARD ============
+-- Some phone executors (Arceus X NEO, ...) can take the whole Roblox app down from inside a risky call (scanning memory, patching the game's
+-- metatable, writing/loading generated files). SAFE.try writes the step's name to a tiny file BEFORE running it and clears it right after.
+-- If Roblox dies in the middle, the file still has the name on the next launch, and that step is skipped from then on (the script falls back
+-- to the next-safest way). Delete NoVR_bad.txt in the executor's workspace folder to make it try everything again.
+local SAFE = { bad = {}, cur = "NoVR_safe.txt", badf = "NoVR_bad.txt" }
+do
+    local function rd(f)
+        local ok, r = pcall(function() if EXEC.isfile and EXEC.readfile and EXEC.isfile(f) then return EXEC.readfile(f) end end)
+        return ok and type(r) == "string" and r or nil
+    end
+    function SAFE.write(f, t) pcall(function() if EXEC.writefile then EXEC.writefile(f, t) end end) end
+    local prev, badtxt = rd(SAFE.cur), rd(SAFE.badf) or ""
+    if prev and prev ~= "" and prev ~= "ok" then
+        badtxt = badtxt .. prev .. "\n"   -- the last run died inside this step
+        SAFE.write(SAFE.badf, badtxt)
+        SAFE.crashed = prev
+    end
+    for w in string.gmatch(badtxt, "[^\n]+") do SAFE.bad[w] = true end
+    function SAFE.ok(stage) return not SAFE.bad[stage] end
+    function SAFE.try(stage, fn, ...)
+        if SAFE.bad[stage] then return false, "skipped (crashed last time)" end
+        SAFE.write(SAFE.cur, stage)
+        local ok, r = pcall(fn, ...)
+        SAFE.write(SAFE.cur, "ok")
+        return ok, r
+    end
+    SAFE.write(SAFE.cur, "ok")
+end
+
 -- ============ BOOT STATUS ============
 -- Startup waits for the game to hand out your VR rig, then scans the game's memory. Both can take a while
 -- (or never finish if something is wrong), and nothing else is on screen yet. This small card shows what the
@@ -367,7 +397,7 @@ local SEASONS = {
                   bulbs = { RGBc(255, 205, 70), RGBc(255, 140, 60), RGBc(255, 255, 255), RGBc(255, 100, 190) } },
 }
 local SEASON_ORDER = { "christmas", "halloween", "easter", "nye", "nyd" }
-local Xmas = { cur = nil, th = nil, mode = "auto", bulbs = {}, flakes = {}, prevHue = nil }
+local Xmas = { cur = nil, th = nil, mode = "off", bulbs = {}, flakes = {}, prevHue = nil }
 do
     pcall(function()
         if isfile and readfile and isfile("NoVR_season.txt") and readfile("NoVR_season.txt") == "off" then Xmas.mode = "off" end
@@ -808,8 +838,8 @@ do
     local hooked = false
 
     -- method 1: swap the metatable entries directly
-    if C.getrawmetatable then
-        hooked = pcall(function()
+    if C.getrawmetatable and SAFE.ok("hook1") then
+        hooked = SAFE.try("hook1", function()
             local mt = C.getrawmetatable(game)
             local oldIndex, oldNamecall = mt.__index, mt.__namecall
             C.setreadonly(mt, false)
@@ -820,8 +850,8 @@ do
     end
 
     -- method 2: executors that only offer hookmetamethod
-    if not hooked and C.hookmetamethod then
-        hooked = pcall(function()
+    if not hooked and C.hookmetamethod and SAFE.ok("hook2") then
+        hooked = SAFE.try("hook2", function()
             local oldIndex
             oldIndex = C.hookmetamethod(game, "__index", makeIndex(function(...) return oldIndex(...) end))
             if C.getnamecallmethod then
@@ -1498,7 +1528,7 @@ function U.start(lp, S)   -- S = the main script's settings table when the full 
     print("[NoVR] Universal mode is on. Hands: Alt + mouse. Panel: RightControl.")
 end
 
-_G.NoVR_HUD_Visible = true
+_G.NoVR_HUD_Visible = false   -- MOBILE BUILD: the PC key list is never shown
 
 task.spawn(function()
     local lp = Players.LocalPlayer
@@ -1697,7 +1727,7 @@ task.spawn(function()
     S.live = { vis = true, share = false, inv = true }   -- Live Users: show me / let script users join me / allow owner invites (saved)
     S.ui = { shadow = true, accent = true }   -- menu look options (saved)
     S.pop = { auto = false, asked = false, show = true, secs = 10, tutDone = false, tag = { on = true, self = true, title = 1, color = 1, name = 1, size = 2, tp = true } }   -- start-up pop-ups: auto-execute choice (saved)
-    S.pop.perf, S.pop.flat = "low", true   -- MOBILE BUILD: touch layout, Low-end device, flat menus (still changeable in Settings)
+    S.pop.perf, S.pop.flat, S.pop.domeQuick, S.pop.bgOff = "low", true, true, true   -- MOBILE BUILD: touch layout, Low-end device, flat menus (still changeable in Settings)
     S.panelScale = {}  -- remembered scale of the Start Menu's Main / Dock / Side panels
     S.bg = { src = "", mode = "Fill", panelOp = 0.9, strength = 0.6 }   -- custom menu background (Settings)
     S.hudZoom = 1      -- size of the on-screen controls text (RightCtrl), changed by dragging its corner
@@ -1772,62 +1802,74 @@ task.spawn(function()
     Boot.stage("Scanning the game for VR input...")
 
     -- one pass over the game's objects (the old code did two). A VR module table wins over the bare input table.
+    local gcRuns = 0
     local function scanOnce()
         local fallback
         local found = false
-        local function look(o)   -- is this table the VR module / the VR input?
+        local function look(o)   -- is this table the VR module / the VR input? (rawget on a table never errors, so no closure per object)
             if type(o) ~= "table" then return false end
-            local okr = pcall(function()
-                if rawget(o,"HeadsetPart") ~= nil and rawget(o,"Input") ~= nil
-                   and rawget(o,"CharacterScale") ~= nil and rawget(o,"DataManager") ~= nil then
-                    vrm = o; Input = rawget(o,"Input")
-                    found = true
-                elseif not fallback and rawget(o,"directionLateral") ~= nil
-                   and rawget(o,"rFist") ~= nil and rawget(o,"turnDirection") ~= nil then
-                    fallback = o
-                end
-            end)
+            if rawget(o, "HeadsetPart") ~= nil and rawget(o, "Input") ~= nil
+               and rawget(o, "CharacterScale") ~= nil and rawget(o, "DataManager") ~= nil then
+                vrm = o; Input = rawget(o, "Input")
+                found = true
+            elseif not fallback and rawget(o, "directionLateral") ~= nil
+               and rawget(o, "rFist") ~= nil and rawget(o, "turnDirection") ~= nil then
+                fallback = o
+            end
             return found
         end
-        local function sweep(list)   -- phones: the sweep gives the game a breath every few thousand objects so it never freezes
+        local step = IS_MOBILE and 1200 or 0
+        local function sweep(list)   -- phones: the game gets a breath every ~1200 objects so it never freezes / runs out of memory
             local k = 0
             for _, o in pairs(list) do
                 if look(o) then return true end
-                k = k + 1
-                if IS_MOBILE and k % 3500 == 0 then task.wait() end
+                if step > 0 then
+                    k = k + 1
+                    if k % step == 0 then task.wait() end
+                end
             end
             return false
         end
-        -- source 1: the garbage collector (some phone executors only accept getgc() without the argument)
-        if C.getgc then
+        local function srcMods()   -- the game's loaded ModuleScripts: the VR module is often what a require() returns (cheap, no big memory list)
+            local glm = (getgenv and getgenv().getloadedmodules) or getloadedmodules
+            if type(glm) ~= "function" then return end
+            local okm, mods = pcall(glm)
+            if not (okm and type(mods) == "table") then return end
+            local k = 0
+            for _, m in pairs(mods) do
+                k = k + 1
+                if k > 400 then break end
+                local okq, r = pcall(require, m)
+                if okq and type(r) == "table" then
+                    if look(r) then return end
+                    for _, v in pairs(r) do   -- one level down: a module that holds the VR module
+                        if look(v) then return end
+                    end
+                end
+                if IS_MOBILE and k % 25 == 0 then task.wait() end
+            end
+        end
+        local function srcReg()
+            local gr = (getgenv and getgenv().getreg) or getreg
+            if type(gr) ~= "function" then return end
+            local okr, list = pcall(gr)
+            if okr and type(list) == "table" then sweep(list) end
+        end
+        local function srcGc()   -- the biggest list there is: phones do it last, a few times at most
+            if not C.getgc then return end
+            gcRuns = gcRuns + 1
             local okg, list = pcall(function() return C.getgc(true) end)
             if not okg or type(list) ~= "table" then okg, list = pcall(function() return C.getgc() end) end
-            if okg and type(list) == "table" and sweep(list) then return end
+            if okg and type(list) == "table" then sweep(list) end
+            list = nil
         end
-        -- source 2: the registry
-        local gr = (getgenv and getgenv().getreg) or getreg
-        if type(gr) == "function" and not found then
-            local okr, list = pcall(gr)
-            if okr and type(list) == "table" and sweep(list) then return end
-        end
-        -- source 3: the game's loaded ModuleScripts (works where getgc is missing or blocked): the VR module is often what a require() returns
-        local glm = (getgenv and getgenv().getloadedmodules) or getloadedmodules
-        if type(glm) == "function" and not found then
-            local okm, mods = pcall(glm)
-            if okm and type(mods) == "table" then
-                local k = 0
-                for _, m in pairs(mods) do
-                    k = k + 1
-                    if k > 400 then break end
-                    local okq, r = pcall(require, m)
-                    if okq and type(r) == "table" then
-                        if look(r) then return end
-                        for _, v in pairs(r) do   -- one level down: a module that holds the VR module
-                            if look(v) then return end
-                        end
-                    end
-                    if IS_MOBILE and k % 40 == 0 then task.wait() end
-                end
+        local order
+        if IS_MOBILE then order = { { "mods", srcMods }, { "reg", srcReg }, { "gc", srcGc } }
+        else order = { { "gc", srcGc }, { "reg", srcReg }, { "mods", srcMods } } end
+        for _, o in ipairs(order) do
+            if found then break end
+            if not (IS_MOBILE and o[1] == "gc" and gcRuns >= 3) then   -- phones: getgc at most 3 times in total
+                SAFE.try("scan_" .. o[1], o[2])
             end
         end
         if not found and fallback then Input = fallback end
@@ -1860,19 +1902,22 @@ task.spawn(function()
     local function scanLoop()
         -- PC: exactly as before (up to 250 rounds). Phones: a scan can freeze the game for seconds, so the first search gives up after ~25 s,
         -- and then keeps trying quietly in the background (every few seconds, up to 3 minutes) until the rig shows up.
-        local deadline = os.clock() + (IS_MOBILE and 25 or 30)
+        local deadline = os.clock() + (IS_MOBILE and 20 or 30)
         local hasSrc = (C.getgc ~= nil) or (getreg ~= nil) or (getloadedmodules ~= nil)
-        for _ = 1, (hasSrc and 100 or 0) do
+        if IS_MOBILE then task.wait(2.5) end   -- phones: let the game and the menus finish loading before touching memory
+        for _ = 1, (hasSrc and (IS_MOBILE and 8 or 100) or 0) do
             scanOnce()
             if vrm or (Input and not IS_MOBILE) then break end
             if os.clock() > deadline then break end
-            task.wait(IS_MOBILE and 0.5 or 0.3)   -- phones get longer gaps so the game / menus can run between scans
+            task.wait(IS_MOBILE and 1.5 or 0.3)   -- phones get longer gaps so the game / menus can run between scans
         end
         if not vrm and IS_MOBILE and hasSrc then
             task.spawn(function()
                 local t1 = os.clock()
-                while not vrm and os.clock() - t1 < 180 do
-                    task.wait(3)
+                local tries = 0
+                while not vrm and os.clock() - t1 < 180 and tries < 12 do
+                    task.wait(8)
+                    tries = tries + 1
                     pcall(scanOnce)
                 end
                 if Input then patchGrab() end
@@ -6351,7 +6396,7 @@ task.spawn(function()
                 local top = Instance.new("Frame")
                 top.AnchorPoint = Vector2.new(0.5, 0)
                 top.Position = UDim2.new(0.5, 0, 0, px(8))
-                top.Size = UDim2.fromOffset(5 * (topW + topGap) - topGap, topH)
+                top.Size = UDim2.fromOffset(8 * (topW + topGap) - topGap, topH)
                 top.BackgroundColor3 = PANEL
                 top.BackgroundTransparency = 0.18
                 top.BorderSizePixel = 0
@@ -6390,6 +6435,51 @@ task.spawn(function()
                 local resetB = topBtn(3, "Reset Hands")
                 local moreB  = topBtn(4, "More")
                 local hideB  = topBtn(5, "Hide")
+                local gyroB  = topBtn(6, "Gyro")
+                local flipB  = topBtn(7, "Upside Down")
+                local gdirB  = topBtn(8, "Gyro Dir")
+
+                -- ---------- gyroscope camera: tilt / turn the phone to look around ----------
+                -- Turning the phone about the world's up direction turns the view left / right; tilting it about the screen's side axis looks up / down.
+                -- The device's own gravity reading tells which way is up, so it works the same in either landscape direction.
+                local gyroOn, gyroInv, gyroPrev = false, false, nil
+                local GYRO_K = 1.25
+                local function gyroNote(t) pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Gyro camera", Text = t, Duration = 2.5 }) end) end
+                UIS.DeviceRotationChanged:Connect(function(_, cf)
+                    if not gyroOn then gyroPrev = nil return end
+                    local prev = gyroPrev
+                    gyroPrev = cf
+                    if not prev then return end
+                    local axis, ang = (prev:Inverse() * cf):ToAxisAngle()
+                    if ang ~= ang or math.abs(ang) < 0.0008 or math.abs(ang) > 1.2 then return end   -- jitter and wrap-around jumps are ignored
+                    local w = axis * ang
+                    local g
+                    pcall(function()
+                        local a = UIS:GetDeviceGravity()
+                        if typeof(a) == "Instance" then g = a.Position elseif typeof(a) == "Vector3" then g = a end
+                    end)
+                    local u, r = Vector3.new(0, 1, 0), Vector3.new(1, 0, 0)
+                    if g and g.Magnitude > 0.3 then
+                        local up = -g.Unit
+                        local n = Vector3.new(0, 0, 1)
+                        local u2 = up - n * up:Dot(n)
+                        if u2.Magnitude > 0.2 then u = u2.Unit r = u:Cross(n) end
+                    end
+                    local sg = gyroInv and -1 or 1
+                    local dx = -w:Dot(u) / math.max(S.sens, 0.0005) * GYRO_K * sg   -- turning the phone left turns the view left
+                    local dy = w:Dot(r) / math.max(S.sens, 0.0005) * GYRO_K * sg     -- looking up with the phone looks up
+                    touch.look = touch.look + Vector2.new(dx, dy)
+                end)
+                bindTap(gyroB, function()
+                    local okG = true
+                    pcall(function() okG = UIS.GyroscopeEnabled end)
+                    if not gyroOn and not okG then gyroNote("This device has no gyroscope.") return end
+                    gyroOn = not gyroOn
+                    gyroPrev = nil
+                    gyroNote(gyroOn and "ON - turn and tilt your phone to look around. If it feels backwards, tap Gyro Dir." or "OFF")
+                end)
+                bindTap(gdirB, function() gyroInv = not gyroInv gyroNote(gyroInv and "Direction reversed" or "Normal direction") end)
+                bindTap(flipB, function() S.flipUpsideDown() end)
 
                 bindTap(tpB,    function() kev(Enum.KeyCode.P, true); kev(Enum.KeyCode.P, false) end)
                 bindTap(handB,  function() kev(Enum.KeyCode.N, true); kev(Enum.KeyCode.N, false) end)
@@ -6413,6 +6503,9 @@ task.spawn(function()
                 RunService.Heartbeat:Connect(function()
                     tpB.Underline.Visible   = S.thirdPerson
                     handB.Underline.Visible = S.handMode
+                    gyroB.Underline.Visible = gyroOn
+                    gdirB.Underline.Visible = gyroInv
+                    flipB.Underline.Visible = (S.flip == true) or (S.freeHead == true)
                     liquidColor(slowB, keys[Enum.KeyCode.LeftControl] and ACTIVE or IDLE)
                     liquidColor(hudB, _G.NoVR_HUD_Visible and ACTIVE or IDLE)
                     for _, e in ipairs(poseBtns) do
@@ -6445,7 +6538,7 @@ task.spawn(function()
                 tg.IgnoreGuiInset = true
                 pcall(function() tg.ScreenInsets = Enum.ScreenInsets.None end)
                 tg.DisplayOrder = 60
-                tg.Enabled = false   -- no corner buttons; use the menu / the compact bar instead
+                tg.Enabled = true   -- MOBILE BUILD: the M (touch controls) and MENU buttons are always on screen
                 tg.Parent = pg
 
                 local circle = Instance.new("TextButton")
@@ -6589,7 +6682,7 @@ task.spawn(function()
         lbl.Font = Enum.Font.Code
         lbl.TextSize = 14
         lbl.RichText = true
-        lbl.Visible = _G.NoVR_HUD_Visible
+        lbl.Visible = false   -- MOBILE BUILD: no PC controls text
 
         hudLabel = lbl
 
@@ -8961,7 +9054,9 @@ task.spawn(function()
             if S.sfxBusy or S.sfxAssets then return end
             S.sfxBusy = true
             task.spawn(function()
-                task.wait(5)
+                task.wait(IS_MOBILE and 40 or 5)   -- phones: well after the menus are up
+                if IS_MOBILE and not SAFE.ok("sfx") then S.sfxAssets = {}; S.sfxBusy = false; return end
+                if IS_MOBILE then SAFE.write(SAFE.cur, "sfx") end
                 local made = {}
                 local gca = getcustomasset or getsynasset
                 if writefile and gca and S.bhB64 and S.AUD then
@@ -8981,9 +9076,11 @@ task.spawn(function()
                 for _, s in ipairs(S.SFX) do
                     local ok, a = pcall(S.sfxMake, s[2], s[3], s[4], s[5])
                     if ok and a then made[s[1]] = a end
+                    if IS_MOBILE then task.wait(0.25) end
                 end
                 S.sfxAssets = made
                 S.sfxBusy = false
+                if IS_MOBILE then SAFE.write(SAFE.cur, "ok") end
             end)
         end
         S.sfxPreload()
@@ -22363,7 +22460,6 @@ local lt = 1 + rnd:NextNumber() * 1.4
                 page("Accounts", "Your account list + PIN", function() if U.openAccounts then U.openAccounts() end end)
                 page("My Profile", "Your Roblox profile", openProfile)
                 add({ name = "Mic & Piano", sec = "Menus", sub = "Mic level, presets, auto-level", badge = "OPEN", fn = openMic })
-                add({ name = "Keybinds", sec = "Controls", sub = "Change any key", badge = "OPEN", fn = openKeys })
                 add({ name = "Bouncy Ball", sec = "Quick", sub = "Your VR rig bounces and rolls", get = onoff(function() return S.ball ~= nil end), fn = function() if S.ball then S.ballStop() else S.ballStart() end end })
                 add({ name = "Ball Settings", sec = "Menus", sub = "Bounce, size, roll strength", badge = "OPEN", fn = openBall })
                 add({ name = "ESP", sec = "Social", sub = "See VR / PC / Mobile players through walls", badge = "OPEN", fn = openEsp })
@@ -23724,9 +23820,11 @@ local lt = 1 + rnd:NextNumber() * 1.4
                 local ge = (getgenv and getgenv()) or _G
                 local gca = ge.getcustomasset or ge.getsynasset or getcustomasset or getsynasset
                 local fn, data = BRAND[key][1], BRAND[key][2]
-                if writefile and gca then
+                if writefile and gca and SAFE.ok("asset") then
+                    SAFE.write(SAFE.cur, "asset")
                     if not (isfile and isfile(fn)) then writefile(fn, b64dec2(data)) end
                     brandCache[key] = gca(fn)
+                    SAFE.write(SAFE.cur, "ok")
                 end
             end)
             return brandCache[key] or nil
@@ -23744,9 +23842,11 @@ local lt = 1 + rnd:NextNumber() * 1.4
                 local ge = (getgenv and getgenv()) or _G
                 local gca = ge.getcustomasset or ge.getsynasset or getcustomasset or getsynasset
                 local fn = "NoVR_slab_" .. key .. "_v1.png"
-                if writefile and gca then
+                if writefile and gca and SAFE.ok("asset") then
+                    SAFE.write(SAFE.cur, "asset")
                     if not (isfile and isfile(fn)) then writefile(fn, b64dec2(SLAB_B64[key])) end
                     slabCache[key] = gca(fn)
+                    SAFE.write(SAFE.cur, "ok")
                 end
             end)
             return slabCache[key] or nil
@@ -26373,10 +26473,12 @@ local lt = 1 + rnd:NextNumber() * 1.4
                 badgeImage = false
                 pcall(function()
                     local gca = getcustomasset or getsynasset
-                    if writefile and gca then
+                    if writefile and gca and SAFE.ok("asset") then
+                        SAFE.write(SAFE.cur, "asset")
                         local fn = "NoVR_check.png"
                         if not (isfile and isfile(fn)) then writefile(fn, b64dec(CHECK_B64)) end
                         badgeImage = gca(fn)
+                        SAFE.write(SAFE.cur, "ok")
                     end
                 end)
                 return badgeImage or nil
