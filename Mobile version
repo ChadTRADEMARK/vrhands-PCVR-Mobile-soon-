@@ -1645,9 +1645,18 @@ task.spawn(function()
             pcall(function() d.Disabled = false end)
         end
         local function report()
-            local L = { "VR Hands rig report  (build 2026-11-29-c: 3 ways to re-run the game's VR check on phones)", "executor: " .. tostring(EXEC.name) .. "  delta: " .. tostring(EXEC.isDelta), "mobile: " .. tostring(IS_MOBILE) }
+            local L = { "VR Hands rig report  (build 2026-11-29-d)", "executor: " .. tostring(EXEC.name) .. "  delta: " .. tostring(EXEC.isDelta), "mobile: " .. tostring(IS_MOBILE) }
             pcall(function() L[#L + 1] = "platform: " .. tostring(UIS:GetPlatform()) .. "  touch: " .. tostring(UIS.TouchEnabled) .. "  keyboard: " .. tostring(UIS.KeyboardEnabled) .. "  VREnabled(as the game sees it): " .. tostring(UIS.VREnabled) end)
-            pcall(function() L[#L + 1] = "game _G.data: " .. tostring(gameData()) .. "   First restarted: " .. tostring(did.firstN or 0) .. " time(s)" end)
+            pcall(function()
+                local ge = (getrenv and getrenv()) or nil
+                local G = ge and ge._G
+                if G then
+                    L[#L + 1] = ("game load flags: game_loaded=%s data=%s client_ready=%s client_modules_loaded=%s character=%s"):format(
+                        tostring(G.game_loaded), tostring(G.data ~= nil), tostring(G.client_ready), tostring(G.client_modules_loaded), tostring(lp.Character ~= nil))
+                else
+                    L[#L + 1] = "game load flags: (this executor cannot read the game's _G)"
+                end
+            end)
             L[#L + 1] = "hook ok: " .. tostring(U.hooked) .. "  VREnabled reads answered: " .. tostring((U.stat and U.stat.vren) or 0)
             pcall(function() L[#L + 1] = "queue_on_teleport: " .. tostring(EXEC.queue ~= nil) .. "  placeId: " .. tostring(game.PlaceId) .. "  seconds since join: " .. tostring(math.floor(workspace.DistributedGameTime)) end)
             pcall(function()
@@ -1670,8 +1679,10 @@ task.spawn(function()
                 SAFE.try("decompile", function()
                     local list = clientScripts()
                     pcall(function()
-                        for _, d in ipairs(game:GetService("ReplicatedStorage"):GetDescendants()) do
-                            if d:IsA("ModuleScript") and #list < 40 then list[#list + 1] = d end
+                        for _, root0 in ipairs({ game:GetService("ReplicatedStorage"), game:GetService("ReplicatedFirst"), game:GetService("StarterPlayer"), lp }) do
+                            for _, d in ipairs(root0:GetDescendants()) do
+                                if d:IsA("ModuleScript") and #list < 160 then list[#list + 1] = d end
+                            end
                         end
                     end)
                     pcall(function()
@@ -1690,9 +1701,19 @@ task.spawn(function()
                     end)
                     local pats = { "VREnabled", "FireServer", "InvokeServer", "RequestVRModel", "GetPlatform", "TouchEnabled", "VRPlayers", "Platform", "IsTenFoot", "GetUserCFrameEnabled" }
                     for i, d in ipairs(list) do
-                        if i > 30 then break end
+                        if i > 160 then break end
                         local okd, src = pcall(dec, d)
                         if okd and type(src) == "string" then
+                            if d.Name == "ClientLoader" or string.find(src, "RequestVRModel", 1, true) or string.find(src, "COM.VREnabled", 1, true) or string.find(src, "VRPlayers", 1, true) then
+                                L[#L + 1] = "--- " .. d:GetFullName() .. " (whole script, first 120 lines) ---"
+                                local n2 = 0
+                                for line in string.gmatch(src, "[^\n]+") do
+                                    n2 = n2 + 1
+                                    if n2 > 120 then break end
+                                    L[#L + 1] = string.sub(line, 1, 160)
+                                end
+                                L[#L + 1] = "--- end ---"
+                            end
                             local shown = 0
                             for line in string.gmatch(src, "[^\n]+") do
                                 for _, p in ipairs(pats) do
@@ -1801,21 +1822,8 @@ task.spawn(function()
             if not rig and el >= 30 and not did.rep then did.rep = true task.spawn(pcall, report) end   -- (the report is only written once the rig is really late, not after 8 s)
             -- PHONES ONLY: the early nudges (the game's VR remotes at 3 s, its loader scripts at 10 s). On a PC the server hands the rig out on its own, and
             -- firing its remotes / re-running its scripts early looked like tampering to the game ("Something went wrong! Please rejoin! (code 2)" kick).
-            if IS_MOBILE and not rig and not U.emu and isVRHands then
-                -- up to three tries (5 s, 20 s, 40 s), only while the game has not stored the server's answer yet; if it has, asking again would be a duplicate
-                local tries = did.firstN or 0
-                local at = ({ 5, 14, 26 })[tries + 1]
-                if at and el >= at then
-                    did.firstN = tries + 1
-                    did.first = true
-                    if gameData() ~= true then
-                        -- 1st: switch the game's script off/on;  2nd: run a copy of it;  3rd: make its request ourselves
-                        if tries == 0 then pcall(restartFirst)
-                        elseif tries == 1 then pcall(runFirstCopy)
-                        else pcall(askGameData) end
-                    end
-                end
-            end
+            -- (The game's ReplicatedFirst.First is NOT re-run any more. Its report showed it only decides which loading screen is drawn, and re-running it resets the
+            -- game's own load flags (_G.data / client_ready / client_modules_loaded) in the middle of loading.)
             if not rig and el >= (IS_MOBILE and 10 or 14) and not did.vr then did.vr = true pcall(restartVRScripts, false) end
             -- (the script no longer fires the game's own remotes: the server reads that as tampering and kicks - "Something went wrong! (code 2) Error Code 267")
             -- (restarting ALL of the game's scripts at 55 s is gone: it re-ran the game's loader and the server kicked for it)
