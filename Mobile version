@@ -1700,7 +1700,7 @@ task.spawn(function()
             local n = 0
             for _, d in ipairs(clientScripts()) do
                 local ln = string.lower(d:GetFullName())
-                if all or string.find(ln, "vr", 1, true) or (IS_MOBILE and string.find(ln, "clientloader", 1, true)) then
+                if all or string.find(ln, "vr", 1, true) then
                     n = n + 1
                     if n <= 12 then task.spawn(restartScript, d) end
                 end
@@ -1732,9 +1732,8 @@ task.spawn(function()
             if not rig and el >= 8 and not did.rep then did.rep = true task.spawn(pcall, report) end
             -- PHONES ONLY: the early nudges (the game's VR remotes at 3 s, its loader scripts at 10 s). On a PC the server hands the rig out on its own, and
             -- firing its remotes / re-running its scripts early looked like tampering to the game ("Something went wrong! Please rejoin! (code 2)" kick).
-            if IS_MOBILE and not rig and el >= 3 and not did.rem0 then did.rem0 = true pcall(knockRemotes) end
             if not rig and el >= (IS_MOBILE and 10 or 14) and not did.vr then did.vr = true pcall(restartVRScripts, false) end
-            if not rig and el >= 28 and not did.rem then did.rem = true pcall(knockRemotes) end
+            -- (the script no longer fires the game's own remotes: the server reads that as tampering and kicks - "Something went wrong! (code 2) Error Code 267")
             if not rig and el >= 55 and not did.all then did.all = true pcall(restartVRScripts, true) end
             if not rig and el - lastNudge >= 5 and el >= 2.5 then
                 lastNudge = el
