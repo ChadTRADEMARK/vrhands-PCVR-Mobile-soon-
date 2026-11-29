@@ -1645,7 +1645,7 @@ task.spawn(function()
             pcall(function() d.Disabled = false end)
         end
         local function report()
-            local L = { "VR Hands rig report  (build 2026-11-29-b: restarts ReplicatedFirst.First up to 3 times on phones)", "executor: " .. tostring(EXEC.name) .. "  delta: " .. tostring(EXEC.isDelta), "mobile: " .. tostring(IS_MOBILE) }
+            local L = { "VR Hands rig report  (build 2026-11-29-c: 3 ways to re-run the game's VR check on phones)", "executor: " .. tostring(EXEC.name) .. "  delta: " .. tostring(EXEC.isDelta), "mobile: " .. tostring(IS_MOBILE) }
             pcall(function() L[#L + 1] = "platform: " .. tostring(UIS:GetPlatform()) .. "  touch: " .. tostring(UIS.TouchEnabled) .. "  keyboard: " .. tostring(UIS.KeyboardEnabled) .. "  VREnabled(as the game sees it): " .. tostring(UIS.VREnabled) end)
             pcall(function() L[#L + 1] = "game _G.data: " .. tostring(gameData()) .. "   First restarted: " .. tostring(did.firstN or 0) .. " time(s)" end)
             L[#L + 1] = "hook ok: " .. tostring(U.hooked) .. "  VREnabled reads answered: " .. tostring((U.stat and U.stat.vren) or 0)
@@ -1672,6 +1672,20 @@ task.spawn(function()
                     pcall(function()
                         for _, d in ipairs(game:GetService("ReplicatedStorage"):GetDescendants()) do
                             if d:IsA("ModuleScript") and #list < 40 then list[#list + 1] = d end
+                        end
+                    end)
+                    pcall(function()
+                        local f = game:GetService("ReplicatedFirst"):FindFirstChild("First")
+                        local okd, src = pcall(dec, f)
+                        if okd and type(src) == "string" then
+                            L[#L + 1] = "--- ReplicatedFirst.First (whole script) ---"
+                            local n = 0
+                            for line in string.gmatch(src, "[^\n]+") do
+                                n = n + 1
+                                if n > 90 then break end
+                                L[#L + 1] = string.sub(line, 1, 160)
+                            end
+                            L[#L + 1] = "--- end of First ---"
                         end
                     end)
                     local pats = { "VREnabled", "FireServer", "InvokeServer", "RequestVRModel", "GetPlatform", "TouchEnabled", "VRPlayers", "Platform", "IsTenFoot", "GetUserCFrameEnabled" }
@@ -1730,6 +1744,39 @@ task.spawn(function()
             end
             return false
         end
+        -- Plan B when switching the script off and on does nothing (it does not re-run from ReplicatedFirst on some phones): a COPY of it is started from
+        -- PlayerScripts, which always runs a new script. The copy is the game's own code, so it makes the game's own request.
+        local function runFirstCopy()
+            local rf = game:GetService("ReplicatedFirst")
+            local f = rf:FindFirstChild("First")
+            if not (f and f:IsA("LocalScript")) then return false end
+            local okc, copy = pcall(function() return f:Clone() end)
+            if not okc or not copy then return false end
+            copy.Name = "First"
+            pcall(function() copy.Enabled = true end)
+            pcall(function() copy.Disabled = false end)
+            local ps = lp:FindFirstChild("PlayerScripts")
+            local okp = pcall(function() copy.Parent = ps or lp:WaitForChild("PlayerGui") end)
+            if okp then task.delay(10, function() pcall(function() copy:Destroy() end) end) end
+            return okp
+        end
+        -- Plan C: do what First does itself, in the game's own variables: GetData is asked for (no arguments, exactly as First calls it) and the answer is stored in the game's _G.data
+        local function askGameData()
+            local COM = game:GetService("ReplicatedStorage"):FindFirstChild("COM")
+            local sess = COM and COM:FindFirstChild("Session")
+            local gd = sess and sess:FindFirstChild("GetData")
+            if not (gd and gd:IsA("RemoteFunction")) then return false end
+            task.spawn(function()
+                local okr, res = pcall(function() return gd:InvokeServer() end)
+                if okr and res ~= nil then
+                    pcall(function()
+                        local ge = (getrenv and getrenv()) or nil
+                        if ge and ge._G then ge._G.data = res end
+                    end)
+                end
+            end)
+            return true
+        end
         local function knockRemotes()   -- the game's own VR-related remotes, harmless names only
             local BADN = { "kick", "ban", "report", "admin", "purchase", "buy", "teleport", "damage", "kill", "shoot", "hit", "chat", "message", "trade", "gift", "donat", "robux", "vote", "grab", "throw" }
             local n = 0
@@ -1757,11 +1804,16 @@ task.spawn(function()
             if IS_MOBILE and not rig and not U.emu and isVRHands then
                 -- up to three tries (5 s, 20 s, 40 s), only while the game has not stored the server's answer yet; if it has, asking again would be a duplicate
                 local tries = did.firstN or 0
-                local at = ({ 5, 20, 40 })[tries + 1]
+                local at = ({ 5, 14, 26 })[tries + 1]
                 if at and el >= at then
                     did.firstN = tries + 1
                     did.first = true
-                    if gameData() ~= true then pcall(restartFirst) end
+                    if gameData() ~= true then
+                        -- 1st: switch the game's script off/on;  2nd: run a copy of it;  3rd: make its request ourselves
+                        if tries == 0 then pcall(restartFirst)
+                        elseif tries == 1 then pcall(runFirstCopy)
+                        else pcall(askGameData) end
+                    end
                 end
             end
             if not rig and el >= (IS_MOBILE and 10 or 14) and not did.vr then did.vr = true pcall(restartVRScripts, false) end
@@ -5766,11 +5818,12 @@ task.spawn(function()
                 root.Parent = gui
 
                 -- theme: dark flat panels, soft green "deploy" buttons, red tab underline
-                local IDLE   = Color3.fromRGB(86, 50, 175)     -- glass violet buttons (start-menu colour)
+                local IDLE   = Color3.fromRGB(34, 28, 52)      -- dark translucent buttons (like Roblox's own touch controls); purple shows when something is ON
                 local ACTIVE = Color3.fromRGB(186, 98, 255)   -- bright purple (toggled on)
                 local RED    = Color3.fromRGB(225, 190, 255)  -- active-tab underline (light lavender)
-                local PANEL  = Color3.fromRGB(40, 20, 96)     -- window / bar background (deep violet)
-                local STROKE = Color3.fromRGB(215, 185, 255)  -- soft white-violet glass edge
+                local PANEL  = Color3.fromRGB(24, 18, 40)     -- window / bar background (deep dark violet)
+                local STROKE = Color3.fromRGB(255, 255, 255)  -- thin light edge
+                local BG_T   = 0.45                           -- idle transparency of every touch button
                 local TEXTC  = Color3.fromRGB(240, 240, 240)
                 local LEFT_C  = Color3.fromRGB(186, 98, 255)   -- same colours as the PC menu
                 local RIGHT_C = Color3.fromRGB(225, 205, 255)
@@ -5850,7 +5903,7 @@ task.spawn(function()
                 local function style(b)
                     b.AutoButtonColor = false
                     b.BackgroundColor3 = IDLE
-                    b.BackgroundTransparency = 0.25
+                    b.BackgroundTransparency = BG_T
                     b.TextColor3 = TEXTC
                     b.Font = Enum.Font.GothamBold
                     b.Text = string.upper(b.Text)
@@ -5864,8 +5917,8 @@ task.spawn(function()
                     c.Parent = b
                     local s = Instance.new("UIStroke")
                     s.Color = STROKE
-                    s.Thickness = 1.5
-                    s.Transparency = 0.4
+                    s.Thickness = 1.2
+                    s.Transparency = 0.62
                     s.Parent = b
                     -- liquid press: squish down, jelly back up, ripple from the finger
                     b.ClipsDescendants = true
@@ -5893,6 +5946,12 @@ task.spawn(function()
                     return b
                 end
 
+                local function roundBtn(b, textSize)   -- a perfectly round button, like Roblox's jump button
+                    local c = b:FindFirstChildOfClass("UICorner")
+                    if c then c.CornerRadius = UDim.new(1, 0) end
+                    if textSize then b.TextSize = textSize end
+                end
+
                 -- onDown when a finger lands, onUp when it lifts.
                 -- Each finger is tracked on its own so several buttons can be
                 -- held at the same time (e.g. move stick + GRAB).
@@ -5901,7 +5960,7 @@ task.spawn(function()
                     b.InputBegan:Connect(function(input)
                         if held or not isPress(input) then return end
                         held = true
-                        b.BackgroundTransparency = 0
+                        b.BackgroundTransparency = 0.12
                         onDown()
                         local conn
                         conn = input.Changed:Connect(function()
@@ -5909,7 +5968,7 @@ task.spawn(function()
                                or input.UserInputState == Enum.UserInputState.Cancel then
                                 conn:Disconnect()
                                 held = false
-                                b.BackgroundTransparency = 0.25
+                                b.BackgroundTransparency = BG_T
                                 onUp()
                             end
                         end)
@@ -6015,8 +6074,8 @@ task.spawn(function()
                     base.AnchorPoint = anchor
                     base.Position = pos
                     base.Size = UDim2.fromOffset(diameter, diameter)
-                    base.BackgroundColor3 = IDLE
-                    base.BackgroundTransparency = 0.45
+                    base.BackgroundColor3 = Color3.fromRGB(18, 14, 30)
+                    base.BackgroundTransparency = 0.55
                     base.Active = true
                     base.ZIndex = 3
                     base.Parent = main
@@ -6024,9 +6083,9 @@ task.spawn(function()
                     bc.CornerRadius = UDim.new(1, 0)
                     bc.Parent = base
                     local bs = Instance.new("UIStroke")
-                    bs.Color = tint
+                    bs.Color = Color3.fromRGB(255, 255, 255)
                     bs.Thickness = 2
-                    bs.Transparency = 0.25
+                    bs.Transparency = 0.5
                     bs.Parent = base
 
                     if label then
@@ -6048,9 +6107,9 @@ task.spawn(function()
                     local knob = Instance.new("Frame")
                     knob.AnchorPoint = Vector2.new(0.5, 0.5)
                     knob.Position = UDim2.fromScale(0.5, 0.5)
-                    knob.Size = UDim2.fromOffset(knobSize, knobSize)
-                    knob.BackgroundColor3 = tint
-                    knob.BackgroundTransparency = 0.2
+                    knob.Size = UDim2.fromScale(0.43, 0.43)
+                    knob.BackgroundColor3 = Color3.fromRGB(235, 225, 255)
+                    knob.BackgroundTransparency = 0.3
                     knob.Active = false
                     knob.ZIndex = 4
                     knob.Parent = base
@@ -6058,8 +6117,6 @@ task.spawn(function()
                     kc.CornerRadius = UDim.new(1, 0)
                     kc.Parent = knob
 
-                    local radius = diameter / 2
-                    local travel = radius - knobSize / 2 + 4
                     local current = nil
                     local conns = {}
 
@@ -6068,6 +6125,8 @@ task.spawn(function()
                         local c = base.AbsolutePosition + base.AbsoluteSize / 2
                         local raw = (screenPos(current) - c) / math.max(base.AbsoluteSize.X / 2, 1)
                         local v = raw.Magnitude > 1 and raw.Unit or raw
+                        local dNow = base.Size.X.Offset   -- (the stick can be resized in Edit Controls)
+                        local travel = dNow / 2 - dNow * 0.43 / 2 + 4
                         knob.Position = UDim2.new(0.5, v.X * travel, 0.5, v.Y * travel)  -- knob follows the finger
                         if v.Magnitude < 0.15 then v = Vector2.zero end                   -- dead zone
                         onChange(v, phase, raw)
@@ -6107,28 +6166,32 @@ task.spawn(function()
                 end
 
                 -- ---------- movement joystick (WASD) ----------
-                local moveSize = px(122)
+                local moveSize = px(130)
                 local moveBase = makeStick("MoveStick", Vector2.new(0, 1),
-                    UDim2.new(0, px(22), 1, -px(22)), moveSize, Color3.new(1, 1, 1), "MOVE",
+                    UDim2.new(0, px(28), 1, -px(26)), moveSize, Color3.new(1, 1, 1), nil,
                     function(v) touch.move = v end)
 
                 -- ---------- fly up / down (Space / Shift) ----------
-                local flyX = px(22) + moveSize + px(8)
-                local upBtn = mkBtn(main, "UP",   Vector2.new(0, 1), UDim2.new(0, flyX, 1, -px(22) - px(54)), UDim2.fromOffset(px(54), px(52)))
-                local dnBtn = mkBtn(main, "DOWN", Vector2.new(0, 1), UDim2.new(0, flyX, 1, -px(22)),         UDim2.fromOffset(px(54), px(52)))
+                local flyX = px(28) + moveSize + px(10)
+                local upBtn = mkBtn(main, "UP",   Vector2.new(0, 1), UDim2.new(0, flyX, 1, -px(26) - px(56)), UDim2.fromOffset(px(50), px(50)))
+                local dnBtn = mkBtn(main, "DOWN", Vector2.new(0, 1), UDim2.new(0, flyX, 1, -px(26)),         UDim2.fromOffset(px(50), px(50)))
                 upBtn.ZIndex, dnBtn.ZIndex = 3, 3
+                roundBtn(upBtn, px(11)) roundBtn(dnBtn, px(10))
                 bindHold(upBtn, function() keys[Enum.KeyCode.Space] = true end,
                                 function() keys[Enum.KeyCode.Space] = false end)
                 bindHold(dnBtn, function() keys[Enum.KeyCode.LeftShift] = true end,
                                 function() keys[Enum.KeyCode.LeftShift] = false end)
 
                 -- ---------- grab + pinch (LMB / RMB, Q / E) ----------
-                local gW, gH, gap = px(78), px(78), px(8)
-                local grabR  = mkBtn(main, "GRAB\nRIGHT", Vector2.new(1, 1), UDim2.new(1, -px(20), 1, -px(20)), UDim2.fromOffset(gW, gH))
-                local grabL  = mkBtn(main, "GRAB\nLEFT",  Vector2.new(1, 1), UDim2.new(1, -px(20) - gW - gap, 1, -px(20)), UDim2.fromOffset(gW, gH))
-                local pinchR = mkBtn(main, "PINCH R", Vector2.new(1, 1), UDim2.new(1, -px(20), 1, -px(20) - gH - gap), UDim2.fromOffset(gW, px(46)))
-                local pinchL = mkBtn(main, "PINCH L", Vector2.new(1, 1), UDim2.new(1, -px(20) - gW - gap, 1, -px(20) - gH - gap), UDim2.fromOffset(gW, px(46)))
+                -- right side: two big round GRAB buttons side by side, the two smaller PINCH buttons above them (like Roblox's jump-button cluster)
+                local gW, gH, gap = px(84), px(84), px(10)
+                local pW = px(62)
+                local grabR  = mkBtn(main, "GRAB\nR", Vector2.new(1, 1), UDim2.new(1, -px(26), 1, -px(26)), UDim2.fromOffset(gW, gH))
+                local grabL  = mkBtn(main, "GRAB\nL", Vector2.new(1, 1), UDim2.new(1, -px(26) - gW - gap, 1, -px(26)), UDim2.fromOffset(gW, gH))
+                local pinchR = mkBtn(main, "PINCH\nR", Vector2.new(1, 1), UDim2.new(1, -px(26) - (gW - pW) / 2, 1, -px(26) - gH - gap), UDim2.fromOffset(pW, pW))
+                local pinchL = mkBtn(main, "PINCH\nL", Vector2.new(1, 1), UDim2.new(1, -px(26) - gW - gap - (gW - pW) / 2, 1, -px(26) - gH - gap), UDim2.fromOffset(pW, pW))
                 for _, b in ipairs({ grabR, grabL, pinchR, pinchL }) do b.ZIndex = 3 end
+                roundBtn(grabR, px(13)) roundBtn(grabL, px(13)) roundBtn(pinchR, px(10)) roundBtn(pinchL, px(10))
                 bindHold(grabL, function() mev(Enum.UserInputType.MouseButton1, true) end,
                                 function() mev(Enum.UserInputType.MouseButton1, false) end)
                 bindHold(grabR, function() mev(Enum.UserInputType.MouseButton2, true) end,
@@ -6148,7 +6211,7 @@ task.spawn(function()
                 local lastL, lastR
 
                 local leftHandBase, releaseL = makeStick("LeftHandStick", Vector2.new(0, 1),
-                    UDim2.new(0, flyX + px(54) + px(26), 1, -px(22)), handSize, LEFT_C, "LEFT HAND",
+                    UDim2.new(0, flyX + px(50) + px(26), 1, -px(26)), handSize, LEFT_C, "LEFT HAND",
                     function(v, phase, raw)
                         if phase == "begin" then
                             lastL = raw
@@ -6163,7 +6226,7 @@ task.spawn(function()
                     end)
 
                 local rightHandBase, releaseR = makeStick("RightHandStick", Vector2.new(1, 1),
-                    UDim2.new(1, -(px(20) + gW * 2 + gap + px(26)), 1, -px(22)), handSize, RIGHT_C, "RIGHT HAND",
+                    UDim2.new(1, -(px(26) + gW * 2 + gap + px(26)), 1, -px(26)), handSize, RIGHT_C, "RIGHT HAND",
                     function(v, phase, raw)
                         if phase == "begin" then
                             lastR = raw
@@ -6183,7 +6246,7 @@ task.spawn(function()
                 local more = Instance.new("ScrollingFrame")
                 more.Name = "More"
                 more.AnchorPoint = Vector2.new(1, 1)
-                more.Position = UDim2.new(1, -px(20), 1, -px(20) - gH - px(46) - gap * 2 - px(6))
+                more.Position = UDim2.new(1, -px(26), 1, -px(26) - gH - pW - gap * 2 - px(6))
                 more.Size = UDim2.fromOffset(px(3 * 84 + 2 * 6 + 8), px(150))
                 more.BackgroundTransparency = 1
                 more.BorderSizePixel = 0
@@ -6731,6 +6794,196 @@ task.spawn(function()
                     gyroReset()
                     calStart()
                 end)
+                -- ---------- EDIT CONTROLS: move and resize the touch controls ----------
+                -- More > Edit Controls: drag any control to a new place, tap one and use - / + to change its size, Reset puts everything back, Done closes.
+                -- The layout is saved (NoVR_controls.json) and used the next time. Positions are saved as fractions of the screen, so they still fit after a rotation.
+                local editB = moreBtn("Edit Controls")
+                do
+                    local HttpService = game:GetService("HttpService")
+                    local EDIT_FILE = "NoVR_controls.json"
+                    local items = {
+                        { id = "move",   obj = moveBase },
+                        { id = "up",     obj = upBtn },
+                        { id = "down",   obj = dnBtn },
+                        { id = "grabR",  obj = grabR },
+                        { id = "grabL",  obj = grabL },
+                        { id = "pinchR", obj = pinchR },
+                        { id = "pinchL", obj = pinchL },
+                        { id = "topbar", obj = top, noScale = true },
+                    }
+                    for _, it in ipairs(items) do it.pos0, it.size0 = it.obj.Position, it.obj.Size end
+                    local saved = {}
+                    pcall(function()
+                        if isfile and readfile and isfile(EDIT_FILE) then
+                            local t = HttpService:JSONDecode(readfile(EDIT_FILE))
+                            if type(t) == "table" then saved = t end
+                        end
+                    end)
+                    local function saveAll()
+                        pcall(function() if writefile then writefile(EDIT_FILE, HttpService:JSONEncode(saved)) end end)
+                    end
+                    local function applyItem(it)
+                        local st = saved[it.id]
+                        if type(st) == "table" and tonumber(st.fx) and tonumber(st.fy) then
+                            it.obj.Position = UDim2.fromScale(math.clamp(st.fx, 0.02, 0.98), math.clamp(st.fy, 0.02, 0.98))
+                        else
+                            it.obj.Position = it.pos0
+                        end
+                        local m = (type(st) == "table" and tonumber(st.s)) or 1
+                        if it.noScale then m = 1 end
+                        local z = it.size0
+                        it.obj.Size = UDim2.new(z.X.Scale, z.X.Offset * m, z.Y.Scale, z.Y.Offset * m)
+                    end
+                    for _, it in ipairs(items) do applyItem(it) end
+
+                    local editing, selected = false, nil
+                    local function refreshSel()
+                        for _, it in ipairs(items) do
+                            if it.h then
+                                local on = (it == selected)
+                                it.h.BackgroundTransparency = on and 0.5 or 0.82
+                                local st = it.h:FindFirstChildOfClass("UIStroke")
+                                if st then st.Thickness = on and 3.5 or 2 st.Color = on and ACTIVE or Color3.fromRGB(255, 255, 255) end
+                            end
+                        end
+                    end
+                    for _, it in ipairs(items) do
+                        local h = Instance.new("TextButton")
+                        h.Text = ""
+                        h.AutoButtonColor = false
+                        h.BackgroundColor3 = Color3.fromRGB(150, 90, 255)
+                        h.BackgroundTransparency = 0.82
+                        h.BorderSizePixel = 0
+                        h.Active = true
+                        h.Selectable = false
+                        h.Visible = false
+                        h.ZIndex = 30
+                        h.Parent = root
+                        local hc = Instance.new("UICorner")
+                        hc.CornerRadius = UDim.new(0, 14)
+                        hc.Parent = h
+                        local hs = Instance.new("UIStroke")
+                        hs.Color = Color3.fromRGB(255, 255, 255)
+                        hs.Thickness = 2
+                        hs.Transparency = 0.3
+                        hs.Parent = h
+                        it.h = h
+                        local dragging = false
+                        h.InputBegan:Connect(function(input)
+                            if dragging or not isPress(input) then return end
+                            dragging = true
+                            selected = it
+                            refreshSel()
+                            local o = it.obj
+                            local ap = o.AbsolutePosition + o.AbsoluteSize * o.AnchorPoint
+                            local off = screenPos(input) - ap
+                            local conns = {}
+                            local function stop()
+                                if not dragging then return end
+                                dragging = false
+                                for _, c in ipairs(conns) do c:Disconnect() end
+                                saveAll()
+                            end
+                            conns[#conns + 1] = RunService.RenderStepped:Connect(function()
+                                if input.UserInputState == Enum.UserInputState.End or input.UserInputState == Enum.UserInputState.Cancel then stop() return end
+                                local q = screenPos(input) - off
+                                local vp = root.AbsoluteSize
+                                local fx = math.clamp((q.X - root.AbsolutePosition.X) / math.max(vp.X, 1), 0.02, 0.98)
+                                local fy = math.clamp((q.Y - root.AbsolutePosition.Y) / math.max(vp.Y, 1), 0.02, 0.98)
+                                o.Position = UDim2.fromScale(fx, fy)
+                                saved[it.id] = type(saved[it.id]) == "table" and saved[it.id] or {}
+                                saved[it.id].fx, saved[it.id].fy = fx, fy
+                            end)
+                            conns[#conns + 1] = UIS.InputEnded:Connect(function(io) if io == input then stop() end end)
+                        end)
+                    end
+
+                    -- the small toolbar in the middle of the screen while editing
+                    local bar = Instance.new("Frame")
+                    bar.AnchorPoint = Vector2.new(0.5, 0.5)
+                    bar.Position = UDim2.fromScale(0.5, 0.5)
+                    bar.Size = UDim2.fromOffset(px(330), px(96))
+                    bar.BackgroundColor3 = PANEL
+                    bar.BackgroundTransparency = 0.12
+                    bar.BorderSizePixel = 0
+                    bar.Active = true
+                    bar.Visible = false
+                    bar.ZIndex = 40
+                    bar.Parent = root
+                    local bc = Instance.new("UICorner") bc.CornerRadius = UDim.new(0, 14) bc.Parent = bar
+                    local bsk = Instance.new("UIStroke") bsk.Color = STROKE bsk.Thickness = 1.5 bsk.Transparency = 0.5 bsk.Parent = bar
+                    local info = Instance.new("TextLabel")
+                    info.BackgroundTransparency = 1
+                    info.Position = UDim2.fromOffset(px(10), px(6))
+                    info.Size = UDim2.fromOffset(px(310), px(34))
+                    info.Font = Enum.Font.GothamMedium
+                    info.TextSize = px(12)
+                    info.TextColor3 = TEXTC
+                    info.TextWrapped = true
+                    info.Text = "EDIT CONTROLS - drag a control to move it. Tap one, then - / + to change its size."
+                    info.ZIndex = 41
+                    info.Parent = bar
+                    local function barBtn(text, x, w)
+                        local b = mkBtn(bar, text, Vector2.new(0, 0), UDim2.fromOffset(px(x), px(46)), UDim2.fromOffset(px(w), px(40)))
+                        b.ZIndex = 41
+                        return b
+                    end
+                    local minusB = barBtn("-", 10, 52)
+                    local plusB  = barBtn("+", 68, 52)
+                    local resetB2 = barBtn("Reset", 126, 98)
+                    local doneB  = barBtn("Done", 230, 90)
+
+                    local syncConn
+                    local function sync()
+                        local k = math.max(rootScale.Scale, 0.01)
+                        local rp = root.AbsolutePosition
+                        for _, it in ipairs(items) do
+                            local o, h = it.obj, it.h
+                            h.Position = UDim2.fromOffset((o.AbsolutePosition.X - rp.X) / k, (o.AbsolutePosition.Y - rp.Y) / k)
+                            h.Size = UDim2.fromOffset(o.AbsoluteSize.X / k, o.AbsoluteSize.Y / k)
+                        end
+                    end
+                    local function setEditing(on)
+                        editing = on
+                        bar.Visible = on
+                        for _, it in ipairs(items) do it.h.Visible = on end
+                        if syncConn then syncConn:Disconnect() syncConn = nil end
+                        if on then
+                            main.Visible = true
+                            more.Visible = false
+                            selected = items[1]
+                            refreshSel()
+                            syncConn = RunService.RenderStepped:Connect(sync)
+                        else
+                            saveAll()
+                        end
+                    end
+                    bindTap(editB, function() setEditing(not editing) end)
+                    bindTap(doneB, function() setEditing(false) end)
+                    bindTap(resetB2, function()
+                        saved = {}
+                        for _, it in ipairs(items) do applyItem(it) end
+                        saveAll()
+                    end)
+                    local function resize(f)
+                        local it = selected
+                        if not it or it.noScale then return end
+                        saved[it.id] = type(saved[it.id]) == "table" and saved[it.id] or {}
+                        local cur = tonumber(saved[it.id].s) or 1
+                        saved[it.id].s = math.clamp(cur * f, 0.5, 2.2)
+                        if not saved[it.id].fx then   -- keep it where it is on screen
+                            local ap = it.obj.AbsolutePosition + it.obj.AbsoluteSize * it.obj.AnchorPoint
+                            local vp = root.AbsoluteSize
+                            saved[it.id].fx = math.clamp((ap.X - root.AbsolutePosition.X) / math.max(vp.X, 1), 0.02, 0.98)
+                            saved[it.id].fy = math.clamp((ap.Y - root.AbsolutePosition.Y) / math.max(vp.Y, 1), 0.02, 0.98)
+                        end
+                        applyItem(it)
+                        saveAll()
+                    end
+                    bindRepeat(minusB, function() resize(1 / 1.06) end)
+                    bindRepeat(plusB,  function() resize(1.06) end)
+                end
+
                 -- ---------- LEAN: move the phone and the head moves with it ----------
                 -- The accelerometer says how the phone is being pushed. Each push is turned into a small, short-lived head movement (right / left, up / down, forward / back)
                 -- that eases back to the middle by itself, so it works for leaning, ducking and stepping a little - not for walking across a room (accelerometers drift).
