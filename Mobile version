@@ -1644,7 +1644,7 @@ task.spawn(function()
             pcall(function() d.Disabled = false end)
         end
         local function report()
-            local L = { "VR Hands rig report", "executor: " .. tostring(EXEC.name) .. "  delta: " .. tostring(EXEC.isDelta), "mobile: " .. tostring(IS_MOBILE) }
+            local L = { "VR Hands rig report  (build 2026-11-29-a: restarts ReplicatedFirst.First on phones)", "executor: " .. tostring(EXEC.name) .. "  delta: " .. tostring(EXEC.isDelta), "mobile: " .. tostring(IS_MOBILE) }
             pcall(function() L[#L + 1] = "platform: " .. tostring(UIS:GetPlatform()) .. "  touch: " .. tostring(UIS.TouchEnabled) .. "  keyboard: " .. tostring(UIS.KeyboardEnabled) .. "  VREnabled(as the game sees it): " .. tostring(UIS.VREnabled) end)
             pcall(function() L[#L + 1] = "game _G.data: " .. tostring(gameData()) .. "   First restarted: " .. tostring(did.first == true) end)
             L[#L + 1] = "hook ok: " .. tostring(U.hooked) .. "  VREnabled reads answered: " .. tostring((U.stat and U.stat.vren) or 0)
@@ -6553,7 +6553,10 @@ task.spawn(function()
                 local GYRO_K = 1.0
                 local scrM            -- the screen's axes (right, up, back) written in the phone's own axes; follows how the phone is held (landscape either way)
                 local function gyroNote(t) pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Phone head", Text = t, Duration = 2.5 }) end) end
+                local gyroReset
+                local scrCal, cal   -- the screen's axes as measured by the one-time calibration below (nil until done), and the calibration in progress
                 local function updateScreenAxes()
+                    if scrCal then scrM = scrCal return end
                     local g
                     pcall(function()
                         local a = UIS:GetDeviceGravity()
@@ -6572,6 +6575,43 @@ task.spawn(function()
                         end
                     end
                 end
+                -- ----- CALIBRATION: the phone is asked to show which of its sides is which (no guessing about the sensor's axes) -----
+                -- 1) hold the phone upright in landscape (screen facing you): that is "up";  2) tilt its top BACK, like pointing the back camera at the ceiling:
+                -- the sideways change of gravity inside the phone shows which way the screen faces. From these two the screen's own up / right / forward are known.
+                local function calStart()
+                    cal = { phase = 1, n = 0, sum = Vector3.zero, t0 = os.clock(), maxA = 0 }
+                    scrCal, scrM = nil, nil
+                    gyroNote("Calibrating: hold the phone UPRIGHT in landscape, screen facing you, and keep it still for a second.")
+                end
+                local function calStep(g)
+                    local up = -g.Unit
+                    if cal.phase == 1 then
+                        cal.sum = cal.sum + up
+                        cal.n = cal.n + 1
+                        if os.clock() - cal.t0 > 1.2 and cal.n >= 8 and cal.sum.Magnitude > 0.5 * cal.n then
+                            cal.u = cal.sum.Unit
+                            cal.phase = 2
+                            gyroNote("Now tilt the TOP of the phone BACK (like pointing its back camera at the ceiling), then bring it upright again.")
+                        end
+                        return
+                    end
+                    local ang = math.acos(math.clamp(up:Dot(cal.u), -1, 1))
+                    if ang > cal.maxA then cal.maxA = ang cal.upm = up end
+                    if (cal.maxA > 0.6 and ang < cal.maxA - 0.2) or cal.maxA > 0.95 then
+                        local u = cal.u
+                        local d = cal.upm - u
+                        local perp = d - u * d:Dot(u)
+                        if perp.Magnitude < 1e-3 then cal.maxA = 0 return end
+                        local n = -perp.Unit              -- pointing the phone at the ceiling moves "up" toward the BACK of the screen's normal
+                        local right = u:Cross(n)
+                        n = right:Cross(u)
+                        scrCal = CFrame.fromMatrix(Vector3.zero, right, u, n)
+                        scrM = scrCal
+                        cal = nil
+                        gyroReset()
+                        gyroNote("Calibrated. Point the phone at the ceiling to look up, at the floor to look down, tilt it to tilt your head.")
+                    end
+                end
                 -- PHONE = HEAD, built only from things that cannot be mixed up:
                 --   * tilt (looking up / down) and roll come from GRAVITY: the sensor says where "down" is in the phone's own axes, so pointing the phone at the ceiling
                 --     is always "look up" and tilting it sideways is always "tilt the head", whatever the sensor's reference frame is;
@@ -6580,7 +6620,7 @@ task.spawn(function()
                 -- movements and keeps whichever one agrees with it.
                 local gPrevCf, gPrevG, gLastSet, gPsi = nil, nil, nil, 0
                 local convA, convB, convN, convPick = 0, 0, 0, nil
-                local function gyroReset() gPrevCf, gPrevG, gLastSet = nil, nil, nil end
+                gyroReset = function() gPrevCf, gPrevG, gLastSet = nil, nil, nil end
                 local function sameRot(a, b)
                     return a.LookVector:Dot(b.LookVector) > 0.99998 and a.UpVector:Dot(b.UpVector) > 0.99998
                 end
@@ -6606,8 +6646,12 @@ task.spawn(function()
                     if not gyroOn then gyroReset() return end
                     local g = readGravity()
                     if not g then return end
+                    if not scrCal then
+                        if not cal then calStart() end
+                        calStep(g)
+                        return
+                    end
                     updateScreenAxes()
-                    if not scrM then return end   -- waits until the phone has been held upright (landscape) once, to learn which way is "up" on the screen
                     useFree("gyro", true)
                     local us = scrM:VectorToObjectSpace(-g.Unit)
                     local W = levelFromUp(us)
@@ -6657,13 +6701,28 @@ task.spawn(function()
                     gyroPrev = nil
                     gyroReset()   -- (re-centre the facing direction from where the view is now)
                     if gyroOn then
-                        scrM = nil
-                        updateScreenAxes()
-                        if scrM then useFree("gyro", true) else gyroNote("Hold the phone upright in landscape for a moment so it can learn which way is up.") end
+                        if scrCal then
+                            scrM = scrCal
+                            useFree("gyro", true)
+                            gyroNote("ON - your phone is your head: point it up to look up, down to look down, tilt it to tilt your head. Wrong way? Tap Gyro Dir. Tap Gyro off/on to re-centre the direction you face. (More > Gyro Calibrate to measure the phone again.)")
+                        else
+                            calStart()   -- the first time: a short calibration (hold upright, then tilt the top back)
+                        end
                     else
+                        cal = nil
                         useFree("gyro", false)   -- back to the normal view when nothing else needs it: you keep facing where you are looking, the tilt is dropped
+                        gyroNote("OFF")
                     end
-                    gyroNote(gyroOn and "ON - your phone is your head: point it up to look up, down to look down, tilt it to tilt your head. Wrong way? Tap Gyro Dir. Tap Gyro off/on to re-centre the direction you face." or "OFF")
+                end)
+                local gcalB = moreBtn("Gyro Calibrate")
+                bindTap(gcalB, function()
+                    local okG = true
+                    pcall(function() okG = UIS.GyroscopeEnabled end)
+                    if not okG then gyroNote("This device has no gyroscope.") return end
+                    gyroOn = true
+                    gyroPrev = nil
+                    gyroReset()
+                    calStart()
                 end)
                 -- ---------- LEAN: move the phone and the head moves with it ----------
                 -- The accelerometer says how the phone is being pushed. Each push is turned into a small, short-lived head movement (right / left, up / down, forward / back)
