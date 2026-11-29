@@ -4985,6 +4985,14 @@ task.spawn(function()
                 reachHold, reachHoldDir = 0, 0
             end
         end
+        do   -- phone lean: the head moves by the change in the lean offset (in the head's own axes), scaled to the avatar's size
+            local lw = S.lean or Vector3.zero
+            local la = S.leanApplied or Vector3.zero
+            if lw ~= la then
+                camPos = camPos + rot:VectorToWorldSpace(lw - la) * hs
+                S.leanApplied = lw
+            end
+        end
         if S.domeLock and S.domeClamp then camPos = S.domeClamp(camPos) end   -- locked dome: the plates are a wall
         headCF = CFrame.new(camPos) * rot
 
@@ -6506,7 +6514,15 @@ task.spawn(function()
                 -- you look up, roll it and the view rolls, go upside down and you are upside down. This uses the "free head" (full 3D rotation).
                 -- The phone's rotation comes from its gyroscope + gravity sensor (Roblox gives scripts no camera feed, so it is rotation only, no walking-around position).
                 -- Turning it ON starts from where you are looking now; tap Gyro off and on again to re-centre. Dragging the look pad still adds on top.
-                local gyroOn, gyroInv, gyroPrev, gyroMadeFree = false, false, nil, false
+                local gyroOn, gyroInv, gyroPrev = false, false, nil
+                local freeUsers, freeMade = {}, false
+                local function useFree(who, on)   -- the free head (full 3D turn) stays on while any phone feature needs it, and goes back to normal when none does
+                    freeUsers[who] = on or nil
+                    local any = next(freeUsers) ~= nil
+                    if any and not S.freeHead then S.toggleFreeHead() freeMade = true
+                    elseif not any and freeMade and S.freeHead then S.toggleFreeHead() freeMade = false
+                    elseif not any then freeMade = false end
+                end
                 local GYRO_K = 1.0
                 local scrM            -- the screen's axes (right, up, back) written in the phone's own axes; follows how the phone is held (landscape either way)
                 local function gyroNote(t) pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Phone head", Text = t, Duration = 2.5 }) end) end
@@ -6522,24 +6538,36 @@ task.spawn(function()
                         local u2 = up - n * up:Dot(n)
                         if u2.Magnitude > 0.55 then   -- held roughly upright: learn which way the screen's "up" points in the phone's axes
                             local u = u2.Unit
-                            scrM = CFrame.fromMatrix(Vector3.zero, u:Cross(n), u, n)
+                            -- only a real change (the phone flipped to the other landscape side) replaces the axes, so small wobbles never re-base the view
+                            if not scrM or scrM.UpVector:Dot(u) < 0.9 then
+                                scrM = CFrame.fromMatrix(Vector3.zero, u:Cross(n), u, n)
+                            end
                         end
                     end
                     if not scrM then scrM = CFrame.new() end
                 end
+                -- WebXR style: the phone's ABSOLUTE rotation (gyroscope fused with gravity) is the head. Nothing is added up reading by reading, so a slow turn is never lost
+                -- and it never drifts or tilts over time; "level" always means level. The view is re-based (re-centred) when you switch it on, when you drag the look pad,
+                -- and when the phone is flipped to the other landscape side.
+                local gBase, gRef, gLastSet, gLastScr
+                local function sameRot(a, b)
+                    return a.LookVector:Dot(b.LookVector) > 0.99998 and a.UpVector:Dot(b.UpVector) > 0.99998
+                end
                 UIS.DeviceRotationChanged:Connect(function(_, cf)
-                    if not gyroOn then gyroPrev = nil return end
-                    local prev = gyroPrev
+                    if not gyroOn then gyroPrev = nil gBase = nil return end
                     gyroPrev = cf
-                    if not prev then return end
-                    local d = prev:Inverse() * cf   -- the turn since the last reading, in the phone's own axes
-                    local axis, ang = d:ToAxisAngle()
-                    if ang ~= ang or math.abs(ang) < 0.0003 or math.abs(ang) > 1.2 then return end   -- jitter and wrap-around jumps are ignored
                     updateScreenAxes()
-                    if not S.freeHead then S.toggleFreeHead() gyroMadeFree = true end
-                    local ax = scrM:VectorToObjectSpace(axis)   -- the same turn written in the screen's axes (= the head's axes)
-                    local turn = CFrame.fromAxisAngle(ax, ang * GYRO_K * (gyroInv and -1 or 1))
-                    S.freeRot = S.freeRot * turn
+                    useFree("gyro", true)
+                    local sc = CFrame.fromMatrix(Vector3.zero, cf.RightVector, cf.UpVector) * scrM   -- the screen's own rotation in the sensor's fixed frame
+                    -- re-base whenever something else turned the view (look pad / roll keys), or the screen axes changed
+                    if not gBase or not gLastSet or not sameRot(S.freeRot, gLastSet) or gLastScr ~= scrM then
+                        gBase, gRef, gLastScr = S.freeRot, sc, scrM
+                    end
+                    local rel = gRef:Inverse() * sc   -- how far the phone has turned since the base, in the screen's own axes
+                    if gyroInv then rel = rel:Inverse() end
+                    local rot = CFrame.fromMatrix(Vector3.zero, gBase.RightVector, gBase.UpVector) * CFrame.fromMatrix(Vector3.zero, rel.RightVector, rel.UpVector)
+                    S.freeRot = rot
+                    gLastSet = rot
                 end)
                 bindTap(gyroB, function()
                     local okG = true
@@ -6547,15 +6575,107 @@ task.spawn(function()
                     if not gyroOn and not okG then gyroNote("This device has no gyroscope.") return end
                     gyroOn = not gyroOn
                     gyroPrev = nil
+                    gBase = nil   -- (re-centre from where the view is now)
                     if gyroOn then
                         scrM = nil
                         updateScreenAxes()
-                        if not S.freeHead then S.toggleFreeHead() gyroMadeFree = true end
-                    elseif gyroMadeFree and S.freeHead then
-                        S.toggleFreeHead()   -- back to the normal view: you keep facing where you are looking, the tilt is dropped
-                        gyroMadeFree = false
+                        useFree("gyro", true)
+                    else
+                        useFree("gyro", false)   -- back to the normal view when nothing else needs it: you keep facing where you are looking, the tilt is dropped
                     end
                     gyroNote(gyroOn and "ON - your phone is your head: turn, tilt and roll it. Wrong way? Tap Gyro Dir. Tap Gyro off/on to re-centre." or "OFF")
+                end)
+                -- ---------- LEAN: move the phone and the head moves with it ----------
+                -- The accelerometer says how the phone is being pushed. Each push is turned into a small, short-lived head movement (right / left, up / down, forward / back)
+                -- that eases back to the middle by itself, so it works for leaning, ducking and stepping a little - not for walking across a room (accelerometers drift).
+                -- Roblox gives scripts no camera picture, so this is the most that can be done with the phone's sensors.
+                local leanB = moreBtn("Lean")
+                local leanOn, leanV, leanP, leanAvg, leanT = false, Vector3.zero, Vector3.zero, nil, nil
+                local LEAN_K, LEAN_MAX = 1.6, 0.45   -- strength, and the furthest the head can go from the middle (in metres of head size)
+                S.lean = Vector3.zero
+                UIS.DeviceAccelerationChanged:Connect(function(_, a)
+                    if not leanOn then return end
+                    local acc
+                    if typeof(a) == "Instance" then acc = a.Position elseif typeof(a) == "Vector3" then acc = a end
+                    if not acc then return end
+                    local now = os.clock()
+                    local dt = leanT and math.clamp(now - leanT, 0.001, 0.1) or 0.016
+                    leanT = now
+                    leanAvg = leanAvg and leanAvg:Lerp(acc, math.min(1, dt * 1.5)) or acc   -- the slow average is gravity (and any steady bias): it is taken away
+                    local lin = acc - leanAvg
+                    if lin.Magnitude < 0.02 then lin = Vector3.zero end   -- tiny jitter is ignored
+                    updateScreenAxes()
+                    local a2 = scrM:VectorToObjectSpace(lin) * 9.81 * LEAN_K * (gyroInv and -1 or 1)
+                    leanV = (leanV + a2 * dt) * math.exp(-dt * 3.2)
+                    leanP = (leanP + leanV * dt) * math.exp(-dt * 1.1)
+                    if leanP.Magnitude > LEAN_MAX then leanP = leanP.Unit * LEAN_MAX leanV = Vector3.zero end
+                    S.lean = leanP
+                end)
+                bindTap(leanB, function()
+                    local okA = true
+                    pcall(function() okA = UIS.AccelerometerEnabled end)
+                    if not leanOn and not okA then gyroNote("This device has no accelerometer.") return end
+                    leanOn = not leanOn
+                    leanV, leanP, leanAvg, leanT = Vector3.zero, Vector3.zero, nil, nil
+                    S.lean = Vector3.zero
+                    if leanOn then
+                        scrM = nil
+                        updateScreenAxes()
+                    end
+                    gyroNote(leanOn and "Lean ON - push the phone right / left / up / down / forward / back and your head follows a little, then eases back. Hold the phone still for a second after turning it on." or "Lean OFF")
+                end)
+
+                -- ---------- FACE HEAD (experimental): Roblox's own camera tracking of your face / head ----------
+                -- Roblox can track your face with the front camera (the same thing as animating your avatar with your face). This switches that on and copies
+                -- the head turn it gives your character's neck onto the view. It needs: camera permission for Roblox, a character with an animated head,
+                -- and a game / executor that lets scripts turn it on. If nothing moves, the game or the phone is not providing it.
+                local faceB = moreBtn("Face Head")
+                local faceOn, facePrev, faceMoved, faceT0, faceWarned = false, nil, 0, 0, false
+                local function neckTransform()
+                    local ch = Players.LocalPlayer and Players.LocalPlayer.Character
+                    if not ch then return nil end
+                    local head = ch:FindFirstChild("Head")
+                    local m = head and head:FindFirstChild("Neck")
+                    if not m then
+                        local ut = ch:FindFirstChild("UpperTorso") or ch:FindFirstChild("Torso")
+                        m = ut and ut:FindFirstChild("Neck")
+                    end
+                    if m and m:IsA("Motor6D") then return m.Transform end
+                    return nil
+                end
+                RunService.Heartbeat:Connect(function()
+                    if not faceOn then return end
+                    local cur = neckTransform()
+                    if not cur then facePrev = nil return end
+                    cur = cur.Rotation
+                    local prev = facePrev
+                    facePrev = cur
+                    if not prev then return end
+                    local axis, ang = (prev:Inverse() * cur):ToAxisAngle()
+                    if ang == ang and math.abs(ang) > 0.0005 and math.abs(ang) < 1.2 then
+                        faceMoved = faceMoved + math.abs(ang)
+                        useFree("face", true)
+                        S.freeRot = S.freeRot * CFrame.fromAxisAngle(axis, ang * (gyroInv and -1 or 1))
+                    end
+                    if not faceWarned and os.clock() - faceT0 > 12 and faceMoved < 0.05 then
+                        faceWarned = true
+                        gyroNote("Face Head: no head movement is coming through yet. Check Roblox has camera permission and that your avatar's head is animated (Roblox settings > camera / avatar animation).")
+                    end
+                end)
+                bindTap(faceB, function()
+                    faceOn = not faceOn
+                    facePrev, faceMoved, faceT0, faceWarned = nil, 0, os.clock(), false
+                    if faceOn then
+                        local okF, errF = pcall(function()
+                            local fas = game:GetService("FaceAnimatorService")
+                            fas.VideoAnimationEnabled = true
+                        end)
+                        gyroNote(okF and "Face Head ON - look at your phone's front camera; turn and tilt your head." or ("Face Head could not start the camera tracking (" .. tostring(errF) .. ")."))
+                    else
+                        useFree("face", false)
+                        pcall(function() game:GetService("FaceAnimatorService").VideoAnimationEnabled = false end)
+                        gyroNote("Face Head OFF")
+                    end
                 end)
                 bindTap(gdirB, function() gyroInv = not gyroInv gyroNote(gyroInv and "Direction reversed" or "Normal direction") end)
                 bindTap(flipB, function() S.flipUpsideDown() end)
@@ -6584,6 +6704,8 @@ task.spawn(function()
                     handB.Underline.Visible = S.handMode
                     gyroB.Underline.Visible = gyroOn
                     gdirB.Underline.Visible = gyroInv
+                    liquidColor(leanB, leanOn and ACTIVE or IDLE)
+                    liquidColor(faceB, faceOn and ACTIVE or IDLE)
                     flipB.Underline.Visible = (S.flip == true) or (S.freeHead == true)
                     liquidColor(slowB, keys[Enum.KeyCode.LeftControl] and ACTIVE or IDLE)
                     liquidColor(hudB, _G.NoVR_HUD_Visible and ACTIVE or IDLE)
