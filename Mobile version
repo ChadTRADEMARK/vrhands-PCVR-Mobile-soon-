@@ -6546,51 +6546,73 @@ task.spawn(function()
                         end
                     end
                 end
-                -- WebXR style: the phone's ABSOLUTE rotation (gyroscope fused with gravity) is the head. Nothing is added up reading by reading, so a slow turn is never lost
-                -- and it never drifts or tilts over time; "level" always means level. The view is re-based (re-centred) when you switch it on, when you drag the look pad,
-                -- and when the phone is flipped to the other landscape side.
-                local gBase, gRef, gLastSet, gLastScr
+                -- PHONE = HEAD, built only from things that cannot be mixed up:
+                --   * tilt (looking up / down) and roll come from GRAVITY: the sensor says where "down" is in the phone's own axes, so pointing the phone at the ceiling
+                --     is always "look up" and tilting it sideways is always "tilt the head", whatever the sensor's reference frame is;
+                --   * turning left / right (yaw) is the phone's turning speed ABOUT that gravity axis, added up.
+                -- The sensor's rotation can be reported in either direction depending on the phone / executor, so the script tests both against gravity for the first
+                -- movements and keeps whichever one agrees with it.
+                local gPrevCf, gPrevG, gLastSet, gPsi = nil, nil, nil, 0
+                local convA, convB, convN, convPick = 0, 0, 0, nil
+                local function gyroReset() gPrevCf, gPrevG, gLastSet = nil, nil, nil end
                 local function sameRot(a, b)
                     return a.LookVector:Dot(b.LookVector) > 0.99998 and a.UpVector:Dot(b.UpVector) > 0.99998
                 end
+                local function readGravity()
+                    local g
+                    pcall(function()
+                        local a = UIS:GetDeviceGravity()
+                        if typeof(a) == "Instance" then g = a.Position elseif typeof(a) == "Vector3" then g = a end
+                    end)
+                    if g and g.Magnitude > 0.3 then return g end
+                    return nil
+                end
+                local function levelFromUp(us)   -- the rotation that turns "up in the screen's axes" into the game's up (looking up / down + roll, no turning)
+                    local Y = Vector3.new(0, 1, 0)
+                    local ax = us:Cross(Y)
+                    if ax.Magnitude < 1e-4 then
+                        if us:Dot(Y) > 0 then return CFrame.new() end
+                        return CFrame.fromAxisAngle(Vector3.new(1, 0, 0), math.pi)
+                    end
+                    return CFrame.fromAxisAngle(ax.Unit, math.acos(math.clamp(us:Dot(Y), -1, 1)))
+                end
                 local function gyroApply(cf)
-                    if not gyroOn then gyroPrev = nil gBase = nil return end
-                    gyroPrev = cf
+                    if not gyroOn then gyroReset() return end
+                    local g = readGravity()
+                    if not g then return end
                     updateScreenAxes()
                     if not scrM then return end   -- waits until the phone has been held upright (landscape) once, to learn which way is "up" on the screen
                     useFree("gyro", true)
-                    local sc = CFrame.fromMatrix(Vector3.zero, cf.RightVector, cf.UpVector) * scrM   -- the screen's own rotation in the sensor's fixed frame
-                    -- re-base whenever something else turned the view (look pad / roll keys), or the screen axes changed
-                    if not gBase or not gLastSet or not sameRot(S.freeRot, gLastSet) or gLastScr ~= scrM then
-                        -- The base keeps the direction you were facing (yaw) but takes the phone's REAL tilt and roll: the phone pointing at the ceiling = looking at
-                        -- the ceiling, flat on its back = looking straight down, tilted sideways = the head tilts sideways. (Gravity gives "up" in the phone's sensor frame.)
-                        local baseRot = S.freeRot
-                        local g
-                        pcall(function()
-                            local a = UIS:GetDeviceGravity()
-                            if typeof(a) == "Instance" then g = a.Position elseif typeof(a) == "Vector3" then g = a end
-                        end)
-                        if g and g.Magnitude > 0.3 then
-                            local upRef = CFrame.fromMatrix(Vector3.zero, cf.RightVector, cf.UpVector):VectorToWorldSpace(-g.Unit)
-                            local Y = Vector3.new(0, 1, 0)
-                            local W = CFrame.new()
-                            local ax = upRef:Cross(Y)
-                            if ax.Magnitude > 1e-4 then W = CFrame.fromAxisAngle(ax.Unit, math.acos(math.clamp(upRef:Dot(Y), -1, 1))) end
-                            local Hn = W * sc   -- the screen's orientation with "up" lined up to the game's up (its yaw is arbitrary)
-                            local lv = Hn.LookVector
-                            local hyaw
-                            if math.abs(lv.Y) < 0.98 then hyaw = math.atan2(-lv.X, -lv.Z)
-                            else local uv = Hn.UpVector hyaw = math.atan2(-uv.X, -uv.Z) * (lv.Y > 0 and 1 or -1) end
-                            local level = CFrame.Angles(0, -hyaw, 0) * Hn   -- real tilt + roll, facing straight ahead
-                            local flv = S.freeRot.LookVector
-                            local vyaw = (math.abs(flv.Y) < 0.98) and math.atan2(-flv.X, -flv.Z) or 0
-                            baseRot = CFrame.Angles(0, vyaw, 0) * level
-                        end
-                        gBase, gRef, gLastScr = baseRot, sc, scrM
+                    local us = scrM:VectorToObjectSpace(-g.Unit)
+                    local W = levelFromUp(us)
+                    -- something else turned the view (look pad drag / roll keys): keep that new facing direction
+                    if gLastSet and not sameRot(S.freeRot, gLastSet) then
+                        local lv = (S.freeRot * W:Inverse()).LookVector
+                        if math.abs(lv.Y) < 0.98 then gPsi = math.atan2(-lv.X, -lv.Z) end
+                    elseif not gLastSet then
+                        local lv = (S.freeRot * W:Inverse()).LookVector   -- first reading: start facing where the view is now
+                        gPsi = (math.abs(lv.Y) < 0.98) and math.atan2(-lv.X, -lv.Z) or 0
                     end
-                    local rel = gRef:Inverse() * sc   -- how far the phone has turned since the base, in the screen's own axes
-                    if gyroInv then rel = rel:Inverse() end
-                    local rot = CFrame.fromMatrix(Vector3.zero, gBase.RightVector, gBase.UpVector) * CFrame.fromMatrix(Vector3.zero, rel.RightVector, rel.UpVector)
+                    if gPrevCf then
+                        local dA = gPrevCf:Inverse() * cf       -- the turn since the last reading, if the sensor reports device -> world
+                        local dB = gPrevCf * cf:Inverse()       -- ... or if it reports world -> device
+                        local _, angA = dA:ToAxisAngle()
+                        if angA == angA and math.abs(angA) > 0.012 and math.abs(angA) < 1.2 and convPick == nil then
+                            convA = convA + (dA:Inverse() * gPrevG - g).Magnitude   -- gravity must have turned the opposite way inside the phone
+                            convB = convB + (dB:Inverse() * gPrevG - g).Magnitude
+                            convN = convN + 1
+                            if convN >= 10 then convPick = (convB < convA) and "B" or "A" end
+                        end
+                        local d = ((convPick == "B") or (convPick == nil and convB < convA)) and dB or dA
+                        local axis, ang = d:ToAxisAngle()
+                        if ang == ang and math.abs(ang) > 0.0002 and math.abs(ang) < 1.2 then
+                            local ws = scrM:VectorToObjectSpace(axis * ang)   -- the turn in the screen's axes
+                            gPsi = gPsi + ws:Dot(us.Unit) * GYRO_K * (gyroInv and -1 or 1)   -- the part about "up" is turning left / right
+                        end
+                    end
+                    gPrevCf, gPrevG = cf, g
+                    local rot = CFrame.Angles(0, gPsi, 0) * W
+                    rot = CFrame.fromMatrix(Vector3.zero, rot.RightVector, rot.UpVector)
                     S.freeRot = rot
                     gLastSet = rot
                 end
@@ -6607,7 +6629,7 @@ task.spawn(function()
                     if not gyroOn and not okG then gyroNote("This device has no gyroscope.") return end
                     gyroOn = not gyroOn
                     gyroPrev = nil
-                    gBase = nil   -- (re-centre from where the view is now)
+                    gyroReset()   -- (re-centre the facing direction from where the view is now)
                     if gyroOn then
                         scrM = nil
                         updateScreenAxes()
