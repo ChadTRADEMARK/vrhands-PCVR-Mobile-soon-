@@ -6501,36 +6501,45 @@ task.spawn(function()
                 local flipB  = topBtn(7, "Upside Down")
                 local gdirB  = topBtn(8, "Gyro Dir")
 
-                -- ---------- gyroscope camera: tilt / turn the phone to look around ----------
-                -- Turning the phone about the world's up direction turns the view left / right; tilting it about the screen's side axis looks up / down.
-                -- The device's own gravity reading tells which way is up, so it works the same in either landscape direction.
-                local gyroOn, gyroInv, gyroPrev = false, false, nil
-                local GYRO_K = 1.25
-                local function gyroNote(t) pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Gyro camera", Text = t, Duration = 2.5 }) end) end
-                UIS.DeviceRotationChanged:Connect(function(_, cf)
-                    if not gyroOn then gyroPrev = nil return end
-                    local prev = gyroPrev
-                    gyroPrev = cf
-                    if not prev then return end
-                    local axis, ang = (prev:Inverse() * cf):ToAxisAngle()
-                    if ang ~= ang or math.abs(ang) < 0.0008 or math.abs(ang) > 1.2 then return end   -- jitter and wrap-around jumps are ignored
-                    local w = axis * ang
+                -- ---------- PHONE HEAD: the phone IS the head ----------
+                -- Every turn of the phone is copied onto your head, 1:1, in the phone's own axes: turn it right and the view turns right, tilt it up and
+                -- you look up, roll it and the view rolls, go upside down and you are upside down. This uses the "free head" (full 3D rotation).
+                -- The phone's rotation comes from its gyroscope + gravity sensor (Roblox gives scripts no camera feed, so it is rotation only, no walking-around position).
+                -- Turning it ON starts from where you are looking now; tap Gyro off and on again to re-centre. Dragging the look pad still adds on top.
+                local gyroOn, gyroInv, gyroPrev, gyroMadeFree = false, false, nil, false
+                local GYRO_K = 1.0
+                local scrM            -- the screen's axes (right, up, back) written in the phone's own axes; follows how the phone is held (landscape either way)
+                local function gyroNote(t) pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Phone head", Text = t, Duration = 2.5 }) end) end
+                local function updateScreenAxes()
                     local g
                     pcall(function()
                         local a = UIS:GetDeviceGravity()
                         if typeof(a) == "Instance" then g = a.Position elseif typeof(a) == "Vector3" then g = a end
                     end)
-                    local u, r = Vector3.new(0, 1, 0), Vector3.new(1, 0, 0)
                     if g and g.Magnitude > 0.3 then
                         local up = -g.Unit
                         local n = Vector3.new(0, 0, 1)
                         local u2 = up - n * up:Dot(n)
-                        if u2.Magnitude > 0.2 then u = u2.Unit r = u:Cross(n) end
+                        if u2.Magnitude > 0.55 then   -- held roughly upright: learn which way the screen's "up" points in the phone's axes
+                            local u = u2.Unit
+                            scrM = CFrame.fromMatrix(Vector3.zero, u:Cross(n), u, n)
+                        end
                     end
-                    local sg = gyroInv and -1 or 1
-                    local dx = -w:Dot(u) / math.max(S.sens, 0.0005) * GYRO_K * sg   -- turning the phone left turns the view left
-                    local dy = w:Dot(r) / math.max(S.sens, 0.0005) * GYRO_K * sg     -- looking up with the phone looks up
-                    touch.look = touch.look + Vector2.new(dx, dy)
+                    if not scrM then scrM = CFrame.new() end
+                end
+                UIS.DeviceRotationChanged:Connect(function(_, cf)
+                    if not gyroOn then gyroPrev = nil return end
+                    local prev = gyroPrev
+                    gyroPrev = cf
+                    if not prev then return end
+                    local d = prev:Inverse() * cf   -- the turn since the last reading, in the phone's own axes
+                    local axis, ang = d:ToAxisAngle()
+                    if ang ~= ang or math.abs(ang) < 0.0003 or math.abs(ang) > 1.2 then return end   -- jitter and wrap-around jumps are ignored
+                    updateScreenAxes()
+                    if not S.freeHead then S.toggleFreeHead() gyroMadeFree = true end
+                    local ax = scrM:VectorToObjectSpace(axis)   -- the same turn written in the screen's axes (= the head's axes)
+                    local turn = CFrame.fromAxisAngle(ax, ang * GYRO_K * (gyroInv and -1 or 1))
+                    S.freeRot = S.freeRot * turn
                 end)
                 bindTap(gyroB, function()
                     local okG = true
@@ -6538,7 +6547,15 @@ task.spawn(function()
                     if not gyroOn and not okG then gyroNote("This device has no gyroscope.") return end
                     gyroOn = not gyroOn
                     gyroPrev = nil
-                    gyroNote(gyroOn and "ON - turn and tilt your phone to look around. If it feels backwards, tap Gyro Dir." or "OFF")
+                    if gyroOn then
+                        scrM = nil
+                        updateScreenAxes()
+                        if not S.freeHead then S.toggleFreeHead() gyroMadeFree = true end
+                    elseif gyroMadeFree and S.freeHead then
+                        S.toggleFreeHead()   -- back to the normal view: you keep facing where you are looking, the tilt is dropped
+                        gyroMadeFree = false
+                    end
+                    gyroNote(gyroOn and "ON - your phone is your head: turn, tilt and roll it. Wrong way? Tap Gyro Dir. Tap Gyro off/on to re-centre." or "OFF")
                 end)
                 bindTap(gdirB, function() gyroInv = not gyroInv gyroNote(gyroInv and "Direction reversed" or "Normal direction") end)
                 bindTap(flipB, function() S.flipUpsideDown() end)
