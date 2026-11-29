@@ -81,7 +81,7 @@ local UPDATE_URL = "https://raw.githubusercontent.com/ChadTRADEMARK/vrhands-PCVR
 --   2.0.4 -> 2.0.5 ... 2.0.12 -> 2.1.0 ... 2.1.12 -> 2.2.0 ... 2.12.12 -> 3.0.0
 -- Your Discord/status feed ("version" in status.json) should use the same pattern, and the script
 -- compares versions as NUMBERS (so 2.0.12 is newer than 2.0.4, and 2.1.0 is newer than 2.0.12).
-local SCRIPT_VERSION = "2.2.2"
+local SCRIPT_VERSION = "2.0.10"
 -- Optional: RAW link to a small JSON file YOU host. It feeds the Banwave / Key system / Script rows.
 -- Leave "" to skip. Example file:
 --   { "banwave": "clear", "banwave_note": "No wave reported",
@@ -1729,12 +1729,12 @@ task.spawn(function()
             task.wait(0.25)
             rig = vrPlayers:FindFirstChild(uid)
             local el = os.clock() - t0
-            if not rig and el >= 8 and not did.rep then did.rep = true task.spawn(pcall, report) end
+            if not rig and el >= 30 and not did.rep then did.rep = true task.spawn(pcall, report) end   -- (the report is only written once the rig is really late, not after 8 s)
             -- PHONES ONLY: the early nudges (the game's VR remotes at 3 s, its loader scripts at 10 s). On a PC the server hands the rig out on its own, and
             -- firing its remotes / re-running its scripts early looked like tampering to the game ("Something went wrong! Please rejoin! (code 2)" kick).
             if not rig and el >= (IS_MOBILE and 10 or 14) and not did.vr then did.vr = true pcall(restartVRScripts, false) end
             -- (the script no longer fires the game's own remotes: the server reads that as tampering and kicks - "Something went wrong! (code 2) Error Code 267")
-            if not rig and el >= 55 and not did.all then did.all = true pcall(restartVRScripts, true) end
+            -- (restarting ALL of the game's scripts at 55 s is gone: it re-ran the game's loader and the server kicked for it)
             if not rig and el - lastNudge >= 5 and el >= 2.5 then
                 lastNudge = el
                 pcall(nudgeVR)
