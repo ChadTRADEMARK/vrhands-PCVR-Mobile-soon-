@@ -145,6 +145,11 @@ local PRELUDE = "local C = (function()\n" .. SHIM .. "\nend)()\n"
     .. "local AUTO_UPDATE_SECONDS = " .. tostring(AUTO_UPDATE_SECONDS) .. "\n"
 
 local hrs = PRELUDE .. [==[
+-- Arceus X runs the queued script while the loading screen is still up; touching the game that early has closed the whole app, so wait for the game first
+if EXEC.isArceus then
+    if not game:IsLoaded() then game.Loaded:Wait() end
+    task.wait(3)
+end
 local VRService   = game:GetService("VRService")
 local UIS         = game:GetService("UserInputService")
 local RunService  = game:GetService("RunService")
@@ -260,9 +265,13 @@ do
         local ok, r = pcall(function() if EXEC.isfile and EXEC.readfile and EXEC.isfile(f) then return EXEC.readfile(f) end end)
         return ok and type(r) == "string" and r or nil
     end
-    function SAFE.write(f, t) pcall(function() if EXEC.writefile then EXEC.writefile(f, t) end end) end
+    SAFE.base = "ok"   -- what the marker goes back to after a step; right after a rejoin it stays "inner" for the first seconds
+    function SAFE.write(f, t)
+        if f == SAFE.cur and t == "ok" then t = SAFE.base end
+        pcall(function() if EXEC.writefile then EXEC.writefile(f, t) end end)
+    end
     local prev, badtxt = rd(SAFE.cur), rd(SAFE.badf) or ""
-    if prev and prev ~= "" and prev ~= "ok" and prev ~= "rejoin" then   -- ("rejoin" = the normal teleport that brought us here)
+    if prev and prev ~= "" and prev ~= "ok" and prev ~= "rejoin" and prev ~= "inner" then   -- ("rejoin" = the normal teleport that brought us here)
         badtxt = badtxt .. prev .. "\n"   -- the last run died inside this step
         SAFE.write(SAFE.badf, badtxt)
         SAFE.crashed = prev
@@ -279,7 +288,16 @@ do
         SAFE.write(SAFE.cur, "ok")
         return ok, r
     end
-    SAFE.write(SAFE.cur, "ok")
+    if prev == "rejoin" then   -- this run was started by the queue after the teleport: if Roblox dies in the first seconds, the next launch knows the rejoin is the problem
+        SAFE.base = "inner"
+        SAFE.write(SAFE.cur, "inner")
+        task.delay(30, function()
+            SAFE.base = "ok"; SAFE.write(SAFE.cur, "ok")
+            SAFE.write("NoVR_rjfail.txt", "0")   -- survived the rejoin: the failure counter starts over
+        end)
+    else
+        SAFE.write(SAFE.cur, "ok")
+    end
 end
 
 -- ============ BOOT STATUS ============
@@ -845,7 +863,8 @@ do
     local hooked = false
 
     -- method 1: swap the metatable entries directly
-    if C.getrawmetatable and SAFE.ok("hook1") then
+    local function hookMethod1()
+      if not hooked and C.getrawmetatable and SAFE.ok("hook1") then
         hooked = SAFE.try("hook1", function()
             local mt = C.getrawmetatable(game)
             local oldIndex, oldNamecall = mt.__index, mt.__namecall
@@ -854,10 +873,12 @@ do
             if C.getnamecallmethod then mt.__namecall = makeNamecall(oldNamecall) end
             C.setreadonly(mt, true)
         end)
+      end
     end
 
     -- method 2: executors that only offer hookmetamethod
-    if not hooked and C.hookmetamethod and SAFE.ok("hook2") then
+    local function hookMethod2()
+      if not hooked and C.hookmetamethod and SAFE.ok("hook2") then
         hooked = SAFE.try("hook2", function()
             local oldIndex
             oldIndex = C.hookmetamethod(game, "__index", makeIndex(function(...) return oldIndex(...) end))
@@ -866,7 +887,9 @@ do
                 oldNamecall = C.hookmetamethod(game, "__namecall", makeNamecall(function(...) return oldNamecall(...) end))
             end
         end)
+      end
     end
+    if EXEC.isArceus then hookMethod2() hookMethod1() else hookMethod1() hookMethod2() end   -- Arceus: the plain hookmetamethod first
 
     U.hooked = hooked
     if not hooked then warn("[NoVR] could not hook the game metatable - VR spoof may not work") end
@@ -1637,6 +1660,37 @@ task.spawn(function()
                     if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then L[#L + 1] = d.ClassName .. " " .. d:GetFullName() end
                 end
             end)
+            -- the VR-related lines of the game's own scripts (when this executor can decompile), so the real trigger for the rig can be found
+            local dec = (getgenv and getgenv().decompile) or decompile
+            if type(dec) == "function" and SAFE.ok("decompile") then
+                L[#L + 1] = "--- VR-related lines in the game's scripts ---"
+                SAFE.try("decompile", function()
+                    local list = clientScripts()
+                    pcall(function()
+                        for _, d in ipairs(game:GetService("ReplicatedStorage"):GetDescendants()) do
+                            if d:IsA("ModuleScript") and #list < 40 then list[#list + 1] = d end
+                        end
+                    end)
+                    local pats = { "VREnabled", "FireServer", "InvokeServer", "RequestVRModel", "GetPlatform", "TouchEnabled", "VRPlayers", "Platform", "IsTenFoot", "GetUserCFrameEnabled" }
+                    for i, d in ipairs(list) do
+                        if i > 30 then break end
+                        local okd, src = pcall(dec, d)
+                        if okd and type(src) == "string" then
+                            local shown = 0
+                            for line in string.gmatch(src, "[^\n]+") do
+                                for _, p in ipairs(pats) do
+                                    if string.find(line, p, 1, true) then
+                                        shown = shown + 1
+                                        if shown <= 25 then L[#L + 1] = d.Name .. ": " .. string.sub(line, 1, 180) end
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                        task.wait()
+                    end
+                end)
+            end
             local txt = table.concat(L, "\n")
             pcall(function() if writefile then writefile("NoVR_rig_diag.txt", txt) end end)
             pcall(function() local sc = (getgenv and getgenv().setclipboard) or setclipboard if sc then sc(txt) end end)
@@ -1646,7 +1700,7 @@ task.spawn(function()
             local n = 0
             for _, d in ipairs(clientScripts()) do
                 local ln = string.lower(d:GetFullName())
-                if all or string.find(ln, "vr", 1, true) then
+                if all or string.find(ln, "vr", 1, true) or string.find(ln, "clientloader", 1, true) then
                     n = n + 1
                     if n <= 12 then task.spawn(restartScript, d) end
                 end
@@ -1675,8 +1729,9 @@ task.spawn(function()
             task.wait(0.25)
             rig = vrPlayers:FindFirstChild(uid)
             local el = os.clock() - t0
-            if not rig and el >= 8 and not did.rep then did.rep = true pcall(report) end
-            if not rig and el >= 14 and not did.vr then did.vr = true pcall(restartVRScripts, false) end
+            if not rig and el >= 8 and not did.rep then did.rep = true task.spawn(pcall, report) end
+            if not rig and el >= 3 and not did.rem0 then did.rem0 = true pcall(knockRemotes) end   -- ask the game's VR remotes right away, then again later
+            if not rig and el >= 10 and not did.vr then did.vr = true pcall(restartVRScripts, false) end
             if not rig and el >= 28 and not did.rem then did.rem = true pcall(knockRemotes) end
             if not rig and el >= 55 and not did.all then did.all = true pcall(restartVRScripts, true) end
             if not rig and el - lastNudge >= 5 and el >= 2.5 then
@@ -30640,15 +30695,20 @@ do
         local ok, r = pcall(function() if env.isfile and env.readfile and env.isfile(f) then return env.readfile(f) end end)
         return ok and type(r) == "string" and r or nil
     end
+    local function wr(f, t) pcall(function() if env.writefile then env.writefile(f, t) end end) end
     local prev, badtxt = rd("NoVR_safe.txt"), rd("NoVR_bad.txt") or ""
-    if prev == "rejoin" then
-        badtxt = badtxt .. "rejoin\n"
-        pcall(function() if env.writefile then env.writefile("NoVR_bad.txt", badtxt) end end)
-    end
-    rejoinBad = string.find("\n" .. badtxt, "\nrejoin\n", 1, true) ~= nil
-    if C.queue and not rejoinBad then
-        pcall(function() if env.writefile then env.writefile("NoVR_safe.txt", "rejoin") end end)
-    end
+    -- old builds saved "rejoin" as a permanently bad step; that is gone: the rejoin is tried every time (see the counter below)
+    local kept = {}
+    for w in string.gmatch(badtxt, "[^\n]+") do if w ~= "rejoin" then kept[#kept + 1] = w end end
+    local cleaned = #kept > 0 and (table.concat(kept, "\n") .. "\n") or ""
+    if prev and prev ~= "" and prev ~= "ok" and prev ~= "rejoin" and prev ~= "inner" then cleaned = cleaned .. prev .. "\n" end   -- a step that crashed
+    if cleaned ~= badtxt then wr("NoVR_bad.txt", cleaned) end
+    -- "rejoin" / "inner" left behind = the last rejoin killed the app (or the script never came back). Only Arceus X gives up on the rejoin, and only after
+    -- two failures in a row; the counter goes back to 0 as soon as the script has run for 30 s after a rejoin. Delta and everything else always rejoin.
+    local fails = tonumber(rd("NoVR_rjfail.txt") or "0") or 0
+    if prev == "rejoin" or prev == "inner" then fails = fails + 1; wr("NoVR_rjfail.txt", tostring(fails)) end
+    rejoinBad = C.isArceus == true and fails >= 2
+    if C.queue and not rejoinBad then wr("NoVR_safe.txt", "rejoin") end
 end
 
 if C.queue and not rejoinBad then
@@ -30667,7 +30727,7 @@ else
         pcall(function()
             game:GetService("StarterGui"):SetCore("SendNotification", {
                 Title = "No-VR",
-                Text = "Running without the rejoin (the rejoin did not work on this executor last time).",
+                Text = "The rejoin closed Roblox twice in a row on this executor, so it is skipped now. Delete NoVR_rjfail.txt to try it again.",
                 Duration = 8,
             })
         end)
