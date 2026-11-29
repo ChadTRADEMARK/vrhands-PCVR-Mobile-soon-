@@ -1636,6 +1636,7 @@ task.spawn(function()
             return out
         end
         local did = {}
+        local gameData   -- (defined below; declared here so the report can use it)
         local function restartScript(d)   -- switching a LocalScript off and on makes it run again from the top
             pcall(function() d.Enabled = false end)
             pcall(function() d.Disabled = true end)
@@ -1644,9 +1645,9 @@ task.spawn(function()
             pcall(function() d.Disabled = false end)
         end
         local function report()
-            local L = { "VR Hands rig report  (build 2026-11-29-a: restarts ReplicatedFirst.First on phones)", "executor: " .. tostring(EXEC.name) .. "  delta: " .. tostring(EXEC.isDelta), "mobile: " .. tostring(IS_MOBILE) }
+            local L = { "VR Hands rig report  (build 2026-11-29-b: restarts ReplicatedFirst.First up to 3 times on phones)", "executor: " .. tostring(EXEC.name) .. "  delta: " .. tostring(EXEC.isDelta), "mobile: " .. tostring(IS_MOBILE) }
             pcall(function() L[#L + 1] = "platform: " .. tostring(UIS:GetPlatform()) .. "  touch: " .. tostring(UIS.TouchEnabled) .. "  keyboard: " .. tostring(UIS.KeyboardEnabled) .. "  VREnabled(as the game sees it): " .. tostring(UIS.VREnabled) end)
-            pcall(function() L[#L + 1] = "game _G.data: " .. tostring(gameData()) .. "   First restarted: " .. tostring(did.first == true) end)
+            pcall(function() L[#L + 1] = "game _G.data: " .. tostring(gameData()) .. "   First restarted: " .. tostring(did.firstN or 0) .. " time(s)" end)
             L[#L + 1] = "hook ok: " .. tostring(U.hooked) .. "  VREnabled reads answered: " .. tostring((U.stat and U.stat.vren) or 0)
             pcall(function() L[#L + 1] = "queue_on_teleport: " .. tostring(EXEC.queue ~= nil) .. "  placeId: " .. tostring(game.PlaceId) .. "  seconds since join: " .. tostring(math.floor(workspace.DistributedGameTime)) end)
             pcall(function()
@@ -1712,7 +1713,7 @@ task.spawn(function()
         -- The game's ReplicatedFirst.First looks at VRService.VREnabled ONCE when you join and, only if it is true, asks the server for your data (GetData),
         -- which is what starts the VR rig. On phones the script is ready a little too late, so the game saw "no VR" and never asked. Running that ONE script again,
         -- now that the hook answers "yes", makes the game do exactly what it does on a PC. Nothing else is restarted and no remote is fired by hand.
-        local function gameData()   -- has the game's own scripts already stored the server's answer (_G.data)?
+        gameData = function()   -- has the game's own scripts already stored the server's answer (_G.data)?
             local has
             pcall(function()
                 local ge = (getrenv and getrenv()) or nil
@@ -1753,9 +1754,15 @@ task.spawn(function()
             if not rig and el >= 30 and not did.rep then did.rep = true task.spawn(pcall, report) end   -- (the report is only written once the rig is really late, not after 8 s)
             -- PHONES ONLY: the early nudges (the game's VR remotes at 3 s, its loader scripts at 10 s). On a PC the server hands the rig out on its own, and
             -- firing its remotes / re-running its scripts early looked like tampering to the game ("Something went wrong! Please rejoin! (code 2)" kick).
-            if IS_MOBILE and not rig and el >= 5 and not did.first and not U.emu and isVRHands then
-                did.first = true
-                if gameData() ~= true then pcall(restartFirst) end   -- only when the game has not stored the server's answer yet
+            if IS_MOBILE and not rig and not U.emu and isVRHands then
+                -- up to three tries (5 s, 20 s, 40 s), only while the game has not stored the server's answer yet; if it has, asking again would be a duplicate
+                local tries = did.firstN or 0
+                local at = ({ 5, 20, 40 })[tries + 1]
+                if at and el >= at then
+                    did.firstN = tries + 1
+                    did.first = true
+                    if gameData() ~= true then pcall(restartFirst) end
+                end
             end
             if not rig and el >= (IS_MOBILE and 10 or 14) and not did.vr then did.vr = true pcall(restartVRScripts, false) end
             -- (the script no longer fires the game's own remotes: the server reads that as tampering and kicks - "Something went wrong! (code 2) Error Code 267")
