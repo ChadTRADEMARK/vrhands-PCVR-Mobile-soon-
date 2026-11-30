@@ -820,6 +820,20 @@ do
     local function makeNamecall(old)
         return C.newcclosure(function(self, ...)
             if U.normal then return old(self, ...) end
+            if self == U.rVRE or self == U.rRVM then   -- recorder only: notes what the game itself sends, changes nothing
+                local m = C.getnamecallmethod()
+                if m == "FireServer" then
+                    local a1 = ...
+                    pcall(function()
+                        local f = U.fire or {}
+                        U.fire = f
+                        local key = (self == U.rVRE) and "VREnabled" or "RequestVRModel"
+                        f[key] = (f[key] or 0) + 1
+                        if self == U.rVRE then f.args = tostring(a1) end
+                        f.t = math.floor(os.clock() * 10) / 10
+                    end)
+                end
+            end
             if self == VRService then
                 local m = C.getnamecallmethod()
                 if m == "GetUserCFrameEnabled" then return true end
@@ -1645,7 +1659,7 @@ task.spawn(function()
             pcall(function() d.Disabled = false end)
         end
         local function report()
-            local L = { "VR Hands rig report  (build 2026-11-29-e)", "executor: " .. tostring(EXEC.name) .. "  delta: " .. tostring(EXEC.isDelta), "mobile: " .. tostring(IS_MOBILE) }
+            local L = { "VR Hands rig report  (build 2026-11-29-f)", "executor: " .. tostring(EXEC.name) .. "  delta: " .. tostring(EXEC.isDelta), "mobile: " .. tostring(IS_MOBILE) }
             pcall(function() L[#L + 1] = "platform: " .. tostring(UIS:GetPlatform()) .. "  touch: " .. tostring(UIS.TouchEnabled) .. "  keyboard: " .. tostring(UIS.KeyboardEnabled) .. "  VREnabled(as the game sees it): " .. tostring(UIS.VREnabled) end)
             pcall(function()
                 local ge = (getrenv and getrenv()) or nil
@@ -1664,7 +1678,10 @@ task.spawn(function()
                 for _, c in ipairs(vrPlayers:GetChildren()) do ch[#ch + 1] = c.Name end
                 L[#L + 1] = "workspace.VRPlayers children: " .. table.concat(ch, ", ") .. "   (your id: " .. uid .. ")"
             end)
-            L[#L + 1] = "asked the server like the game does (VREnabled true + RequestVRModel): " .. tostring(did.ask == true)
+            do
+                local f = U.fire or {}
+                L[#L + 1] = "game itself fired COM.VREnabled: " .. tostring(f.VREnabled or 0) .. " times (last arg: " .. tostring(f.args) .. ")   COM.RequestVRModel: " .. tostring(f.RequestVRModel or 0) .. " times   (remotes found: " .. tostring(U.rVRE ~= nil) .. "/" .. tostring(U.rRVM ~= nil) .. ")"
+            end
             pcall(function()   -- the game's own errors / warnings so far: if its VR module stopped half way, the reason is here
                 local LogService = game:GetService("LogService")
                 local hist = LogService:GetLogHistory()
@@ -1849,9 +1866,14 @@ task.spawn(function()
             if not rig and el >= 30 and not did.rep then did.rep = true task.spawn(pcall, report) end   -- (the report is only written once the rig is really late, not after 8 s)
             -- PHONES ONLY: the early nudges (the game's VR remotes at 3 s, its loader scripts at 10 s). On a PC the server hands the rig out on its own, and
             -- firing its remotes / re-running its scripts early looked like tampering to the game ("Something went wrong! Please rejoin! (code 2)" kick).
-            if IS_MOBILE and not rig and not did.ask and el >= 20 and not U.emu and isVRHands then
-                did.ask = true
-                pcall(askServerLikeTheGame)
+            if not U.rVRE and isVRHands then   -- only LOOKS UP the two remotes so the recorder can watch the game's own calls; nothing is fired
+                pcall(function()
+                    local COM = game:GetService("ReplicatedStorage"):FindFirstChild("COM")
+                    if COM then
+                        U.rVRE = COM:FindFirstChild("VREnabled")
+                        U.rRVM = COM:FindFirstChild("RequestVRModel")
+                    end
+                end)
             end
             -- (The game's ReplicatedFirst.First is NOT re-run any more. Its report showed it only decides which loading screen is drawn, and re-running it resets the
             -- game's own load flags (_G.data / client_ready / client_modules_loaded) in the middle of loading.)
