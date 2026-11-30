@@ -820,6 +820,20 @@ do
     local function makeNamecall(old)
         return C.newcclosure(function(self, ...)
             if U.normal then return old(self, ...) end
+            if self == U.rVRE or self == U.rRVM then   -- recorder only: notes what the game itself sends, changes nothing
+                local m = C.getnamecallmethod()
+                if m == "FireServer" then
+                    local a1 = ...
+                    pcall(function()
+                        local f = U.fire or {}
+                        U.fire = f
+                        local key = (self == U.rVRE) and "VREnabled" or "RequestVRModel"
+                        f[key] = (f[key] or 0) + 1
+                        if self == U.rVRE then f.args = tostring(a1) end
+                        f.t = math.floor(os.clock() * 10) / 10
+                    end)
+                end
+            end
             if self == VRService then
                 local m = C.getnamecallmethod()
                 if m == "GetUserCFrameEnabled" then return true end
@@ -1645,7 +1659,7 @@ task.spawn(function()
             pcall(function() d.Disabled = false end)
         end
         local function report()
-            local L = { "VR Hands rig report  (build 2026-11-29-d)", "executor: " .. tostring(EXEC.name) .. "  delta: " .. tostring(EXEC.isDelta), "mobile: " .. tostring(IS_MOBILE) }
+            local L = { "VR Hands rig report  (build 2026-11-29-f)", "executor: " .. tostring(EXEC.name) .. "  delta: " .. tostring(EXEC.isDelta), "mobile: " .. tostring(IS_MOBILE) }
             pcall(function() L[#L + 1] = "platform: " .. tostring(UIS:GetPlatform()) .. "  touch: " .. tostring(UIS.TouchEnabled) .. "  keyboard: " .. tostring(UIS.KeyboardEnabled) .. "  VREnabled(as the game sees it): " .. tostring(UIS.VREnabled) end)
             pcall(function()
                 local ge = (getrenv and getrenv()) or nil
@@ -1663,6 +1677,23 @@ task.spawn(function()
                 local ch = {}
                 for _, c in ipairs(vrPlayers:GetChildren()) do ch[#ch + 1] = c.Name end
                 L[#L + 1] = "workspace.VRPlayers children: " .. table.concat(ch, ", ") .. "   (your id: " .. uid .. ")"
+            end)
+            do
+                local f = U.fire or {}
+                L[#L + 1] = "game itself fired COM.VREnabled: " .. tostring(f.VREnabled or 0) .. " times (last arg: " .. tostring(f.args) .. ")   COM.RequestVRModel: " .. tostring(f.RequestVRModel or 0) .. " times   (remotes found: " .. tostring(U.rVRE ~= nil) .. "/" .. tostring(U.rRVM ~= nil) .. ")"
+            end
+            pcall(function()   -- the game's own errors / warnings so far: if its VR module stopped half way, the reason is here
+                local LogService = game:GetService("LogService")
+                local hist = LogService:GetLogHistory()
+                L[#L + 1] = "--- game errors / warnings (last 40) ---"
+                local out = {}
+                for _, m in ipairs(hist) do
+                    if m.messageType == Enum.MessageType.MessageError or m.messageType == Enum.MessageType.MessageWarning then
+                        out[#out + 1] = string.sub(tostring(m.message), 1, 200)
+                    end
+                end
+                for i = math.max(1, #out - 39), #out do L[#L + 1] = out[i] end
+                L[#L + 1] = "--- end of errors ---"
             end)
             L[#L + 1] = "--- client scripts ---"
             for _, d in ipairs(clientScripts()) do L[#L + 1] = d.ClassName .. " " .. d:GetFullName() end
@@ -1798,6 +1829,19 @@ task.spawn(function()
             end)
             return true
         end
+        -- The game's own VR module does exactly this when it starts in VR mode:  COM.VREnabled:FireServer(<VRService.VREnabled>)  and later  COM.RequestVRModel:FireServer()
+        -- (that is what makes the server build your rig in workspace.VRPlayers). If the rig has not come by now, the same two calls are sent ONCE, in the same order,
+        -- with the same arguments. Nothing else is fired.
+        local function askServerLikeTheGame()
+            local COM = game:GetService("ReplicatedStorage"):FindFirstChild("COM")
+            local a = COM and COM:FindFirstChild("VREnabled")
+            local b = COM and COM:FindFirstChild("RequestVRModel")
+            if not (a and b and a:IsA("RemoteEvent") and b:IsA("RemoteEvent")) then return false end
+            pcall(function() a:FireServer(true) end)
+            task.wait(0.5)
+            pcall(function() b:FireServer() end)
+            return true
+        end
         local function knockRemotes()   -- the game's own VR-related remotes, harmless names only
             local BADN = { "kick", "ban", "report", "admin", "purchase", "buy", "teleport", "damage", "kill", "shoot", "hit", "chat", "message", "trade", "gift", "donat", "robux", "vote", "grab", "throw" }
             local n = 0
@@ -1822,6 +1866,15 @@ task.spawn(function()
             if not rig and el >= 30 and not did.rep then did.rep = true task.spawn(pcall, report) end   -- (the report is only written once the rig is really late, not after 8 s)
             -- PHONES ONLY: the early nudges (the game's VR remotes at 3 s, its loader scripts at 10 s). On a PC the server hands the rig out on its own, and
             -- firing its remotes / re-running its scripts early looked like tampering to the game ("Something went wrong! Please rejoin! (code 2)" kick).
+            if not U.rVRE and isVRHands then   -- only LOOKS UP the two remotes so the recorder can watch the game's own calls; nothing is fired
+                pcall(function()
+                    local COM = game:GetService("ReplicatedStorage"):FindFirstChild("COM")
+                    if COM then
+                        U.rVRE = COM:FindFirstChild("VREnabled")
+                        U.rRVM = COM:FindFirstChild("RequestVRModel")
+                    end
+                end)
+            end
             -- (The game's ReplicatedFirst.First is NOT re-run any more. Its report showed it only decides which loading screen is drawn, and re-running it resets the
             -- game's own load flags (_G.data / client_ready / client_modules_loaded) in the middle of loading.)
             if not rig and el >= (IS_MOBILE and 10 or 14) and not did.vr then did.vr = true pcall(restartVRScripts, false) end
@@ -16421,7 +16474,7 @@ local lt = 1 + rnd:NextNumber() * 1.4
         end
         -- ==============================================================
 
-        -- ============ OPTIONAL EXTRA LOADERS (Mois7 Admin + Better AntiVCB) ============
+        -- ============ OPTIONAL EXTRA LOADERS (Mois7 Admin) ============
         -- Two extra scripts that can be switched ON / OFF. Your choice is remembered on this computer
         -- (needs writefile), and both switches live in two places that stay in sync:
         --   * the welcome screen (before the loading screen)   * Start Menu > Quick Settings
@@ -16431,10 +16484,9 @@ local lt = 1 + rnd:NextNumber() * 1.4
         function hudApi.optDown(key) return OPT_DOWN[key] == true end
         local OPT_URL  = {
             m7   = "https://mois7.xyz/loader",
-            avcb2 = "https://luaprot.net/api/v3/loaders/get/11695333999310480120",
         }
-        local OPT_NAME = { m7 = "Mois7 Admin", avcb2 = "Better Anti VCB (StandAlone)" }
-        local OPT_FILE = { m7 = "NoVR_M7.txt", avcb2 = "NoVR_BetterAntiVCB2.txt" }
+        local OPT_NAME = { m7 = "Mois7 Admin" }
+        local OPT_FILE = { m7 = "NoVR_M7.txt" }
         local Opt = {}
         local function readOpt(key)
             local ok, v = pcall(function() return isfile and isfile(OPT_FILE[key]) and readfile(OPT_FILE[key]) end)
@@ -16443,7 +16495,7 @@ local lt = 1 + rnd:NextNumber() * 1.4
         local function saveOpt(key, on)
             pcall(function() if writefile then writefile(OPT_FILE[key], on and "yes" or "no") end end)
         end
-        Opt.m7, Opt.avcb2 = readOpt("m7"), readOpt("avcb2")   -- AntiVCB defaults to OFF
+        Opt.m7 = readOpt("m7")
         do   -- Mois7 Admin is built in: ON unless you switched it off before
             local okH, has = pcall(function() return isfile and isfile(OPT_FILE.m7) end)
             if not (okH and has) then Opt.m7 = true end
@@ -25834,8 +25886,6 @@ local lt = 1 + rnd:NextNumber() * 1.4
                       fn = function() hudApi.m7Toggle() end })
                 add({ name = "Auto Execute", sec = "Quick", sub = "Run this script again after a rejoin / hop", get = onoff(function() return S.pop.auto end),
                       fn = function() hudApi.setAuto(not S.pop.auto) end })
-                add({ name = "Better Anti VCB (StandAlone)", sec = "Quick", sub = "Runs on its own - no Mois7 needed", wide = true,
-                      get = function() if hudApi.optDown("avcb2") then return "UNAVAILABLE", false end return onoff(function() return Opt.avcb2 end)() end, fn = optFlip("avcb2") })
                 -- MENUS: every page
                 add({ name = "Smooth Look", sec = "Quick", sub = "Glide the mouse turning (no jerks)", get = onoff(function() return S.smoothLook == true end),
                       fn = function() S.smoothLook = not S.smoothLook end })
@@ -26967,7 +27017,6 @@ local lt = 1 + rnd:NextNumber() * 1.4
             end
             -- the two extra loaders (same switches as on the welcome screen)
             toggle("Mois7 Admin", "plus", PINK, 2, 0, function() flipOpt("m7") end, function() return Opt.m7 end)
-            toggle("Better Anti VCB", "lock", PINK, 2, 1, function() flipOpt("avcb2") end, function() return Opt.avcb2 end)
 
             -- vertical size slider
             local track = Instance.new("Frame")
@@ -28412,7 +28461,7 @@ local lt = 1 + rnd:NextNumber() * 1.4
             return d
         end
 
-        -- (the Mois7 Admin / Better AntiVCB switches live in the "OPTIONAL EXTRA LOADERS" block above)
+        -- (the Mois7 Admin switch lives in the "OPTIONAL EXTRA LOADERS" block above)
 
         local function showGate()
             loaderActive = true
@@ -28736,7 +28785,6 @@ local lt = 1 + rnd:NextNumber() * 1.4
                 vpConn:Disconnect()
                 -- the extra loaders chosen on this screen start together with the loading screen
                 if Opt.m7 then runOpt("m7") end
-                if Opt.avcb2 then runOpt("avcb2") end
                 tw(gblur, 0.6, { Size = 0 }, Enum.EasingStyle.Sine)
                 task.delay(0.7, function() gblur:Destroy() end)
                 showLoader()   -- the loading screen fades in on top (higher DisplayOrder)
@@ -28875,10 +28923,6 @@ local lt = 1 + rnd:NextNumber() * 1.4
                     Theme.listeners[#Theme.listeners + 1] = function() if trk.Parent then paint(false) end end
                 end
                 mkBar(414, "Mois7 Admin", "m7", 0.35)
-                mkBar(464, "Better Anti VCB", "avcb2", 0.42)
-                local capt = lbl(pg1, "Better Anti VCB runs on its own - you don't need M7 running to use it.", LX + 6, 514, LW - 12, 28, 10, MUTED, Enum.Font.GothamMedium, Enum.TextXAlignment.Center)
-                capt.TextWrapped = true
-                capt.TextTruncate = Enum.TextTruncate.None
                 capt.TextYAlignment = Enum.TextYAlignment.Top
 
                 -- a little round tag floating between the columns
@@ -29164,7 +29208,6 @@ local lt = 1 + rnd:NextNumber() * 1.4
                     { "VR Hands No-VR", 17, WHITE, Enum.Font.GothamBlack },
                     { "Version " .. SCRIPT_VERSION .. "   |   Edited by @N4THAFTER", 12, MUTED, Enum.Font.GothamBold },
                     { "Credits to the Mois7 Admin developers - their Discord button is on the Home tab.", 12, MUTED, Enum.Font.GothamMedium },
-                    { "Better Anti VCB runs on its own - you don't need M7 running to use it.", 12, MUTED, Enum.Font.GothamMedium },
                     { "Change tabs with the arrows, the tab buttons under the card, or the Left / Right keys. The background follows your mouse or finger, and the blur ripples when you switch.", 12, MUTED, Enum.Font.GothamMedium },
                 }
                 local y = 56
