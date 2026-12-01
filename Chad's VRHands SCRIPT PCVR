@@ -18566,24 +18566,63 @@ local lt = 1 + rnd:NextNumber() * 1.4
 
                 -- counts the other players of THIS server: how many you can chat with, how many have voice on (and can chat with you)
                 function S.matchScan()
+                    -- 1) "can I chat with them": the game's own server answers this (its AudioManager asks COM.Chat.CanChatWith for every player), so that
+                    --    remote is used first, one player at a time. Roblox's own TextChatService:CanUsersChatAsync is the fallback (it only works on some setups).
+                    -- 2) "do they have voice on": VoiceChatService:IsVoiceEnabledForUserIdAsync if the client may call it; otherwise a player who has an
+                    --    AudioDeviceInput (the microphone object voice chat puts on a player) counts as having voice on.
                     local TCS = game:GetService("TextChatService")
                     local VCS = game:GetService("VoiceChatService")
-                    local r = { others = 0, chat = 0, vc = 0, chatOk = true, voiceOk = true }
-                    for _, pl in ipairs(PlayersS:GetPlayers()) do
-                        if pl ~= lp then
-                            r.others += 1
-                            local canChat, hasVoice = nil, nil
-                            if r.chatOk then
+                    local RS = game:GetService("ReplicatedStorage")
+                    local ccw
+                    pcall(function()
+                        local c = RS:FindFirstChild("COM")
+                        local ch = c and c:FindFirstChild("Chat")
+                        local f = ch and ch:FindFirstChild("CanChatWith")
+                        if f and f:IsA("RemoteFunction") then ccw = f end
+                    end)
+                    local r = { others = 0, chat = 0, vc = 0, chatOk = true, voiceOk = true, via = "" }
+                    local others = {}
+                    for _, pl in ipairs(PlayersS:GetPlayers()) do if pl ~= lp then others[#others + 1] = pl end end
+                    r.others = #others
+                    -- does anybody in this server have a voice object at all? (decides whether the AudioDeviceInput fallback is meaningful)
+                    local function hasMic(pl)
+                        local ok, v = pcall(function() return pl:FindFirstChildWhichIsA("AudioDeviceInput", true) ~= nil end)
+                        if ok and v then return true end
+                        ok, v = pcall(function() return pl.Character ~= nil and pl.Character:FindFirstChildWhichIsA("AudioDeviceInput", true) ~= nil end)
+                        return ok and v or false
+                    end
+                    local apiVoice, anyMic = true, false
+                    for _, pl in ipairs(others) do if hasMic(pl) then anyMic = true break end end
+                    local ccwBad = (ccw == nil)
+                    for _, pl in ipairs(others) do
+                        local canChat, hasVoice = nil, nil
+                        if r.chatOk then
+                            if not ccwBad then
+                                local ok, v = pcall(function() return ccw:InvokeServer(pl) end)
+                                if ok and type(v) == "boolean" then canChat = v; r.via = "game"
+                                else
+                                    ok, v = pcall(function() return ccw:InvokeServer(pl.UserId) end)
+                                    if ok and type(v) == "boolean" then canChat = v; r.via = "game"
+                                    else ccwBad = true end
+                                end
+                                task.wait(0.05)
+                            end
+                            if canChat == nil and ccwBad then
                                 local ok, v = pcall(function() return TCS:CanUsersChatAsync(lp.UserId, pl.UserId) end)
-                                if ok then canChat = v and true or false else r.chatOk = false end
+                                if ok and type(v) == "boolean" then canChat = v; r.via = "roblox" else r.chatOk = false end
                             end
-                            if r.voiceOk then
-                                local ok, v = pcall(function() return VCS:IsVoiceEnabledForUserIdAsync(pl.UserId) end)
-                                if ok then hasVoice = v and true or false else r.voiceOk = false end
-                            end
-                            if canChat then r.chat += 1 end
-                            if hasVoice and canChat ~= false then r.vc += 1 end
                         end
+                        if r.voiceOk then
+                            if apiVoice then
+                                local ok, v = pcall(function() return VCS:IsVoiceEnabledForUserIdAsync(pl.UserId) end)
+                                if ok and type(v) == "boolean" then hasVoice = v else apiVoice = false end
+                            end
+                            if not apiVoice then
+                                if anyMic then hasVoice = hasMic(pl) else r.voiceOk = false end
+                            end
+                        end
+                        if canChat then r.chat += 1 end
+                        if hasVoice and canChat ~= false then r.vc += 1 end
                     end
                     return r
                 end
@@ -19007,9 +19046,10 @@ local lt = 1 + rnd:NextNumber() * 1.4
                     return b
                 end
 
-                local tabS = mkBtn("SERVERS", 20, 56, 120, 28)
-                local tabF = mkBtn("FRIENDS", 148, 56, 120, 28)
-                local tabM = mkBtn("MATCH", 276, 56, 120, 28)
+                local tabS = mkBtn("SERVERS", 20, 56, 98, 28)
+                local tabF = mkBtn("FRIENDS", 126, 56, 98, 28)
+                local tabM = mkBtn("MATCH", 232, 56, 98, 28)
+                local tabE = mkBtn("EARTH", 338, 56, 98, 28)
                 local rf   = mkBtn("REFRESH", 0, 14, 70, 28, 11)
                 rf.Position = UDim2.new(1, -120, 0, 14)
                 rf.BackgroundTransparency = 0.35
@@ -19398,6 +19438,7 @@ local lt = 1 + rnd:NextNumber() * 1.4
                 tabS.Activated:Connect(function() setTab("servers") end)
                 tabF.Activated:Connect(function() setTab("friends") end)
                 tabM.Activated:Connect(function() setTab("match") end)
+                tabE.Activated:Connect(function() if S.openEarth then S.openEarth() end end)   -- the 3D Earth opens as its own window next to the browser
                 mFast.Activated:Connect(function() setMode("fast") end)
                 mHigh.Activated:Connect(function() setMode("highest") end)
                 mLow.Activated:Connect(function() setMode("lowest") end)
@@ -21367,7 +21408,6 @@ local lt = 1 + rnd:NextNumber() * 1.4
                     tile(10, "My ID", "Copy your user ID", function() copy(tostring(lp.UserId), "your ID") end)
                     tile(11, "Charts", "Every game chart", function() showCharts() end)
                     tile(12, "Avatar", "What you are wearing", function() showAvatar(lp.UserId, nil) end)
-                    tile(13, "Earth", "3D globe, religions, live clocks", function() if S.openEarth then S.openEarth() end end)
                     Theme.recolor(page)
                 end
 
@@ -23600,7 +23640,7 @@ local lt = 1 + rnd:NextNumber() * 1.4
                 { "Third person",         "P, zoom I / O",      "View",  "P",     "third person camera zoom p i o" },
                 { "Camera views",         "C (cycle), zoom I / O", "View", "C",   "camera view c second pov 2nd front hand pov follow" },
                 { "Server browser",       "Dock: server icon",  "Menus", "Dock",  "server browser join friend servers ping fast highest lowest hop rejoin voice chat age group match" },
-                { "Earth globe",          "Start menu: Earth",  "Menus", "Start", "earth globe 3d world map religion religions clock time server time local time sun day night" },
+                { "Earth globe",          "Server browser: EARTH tab",  "Menus", "Dock", "earth globe 3d world map religion religions clock time server time local time sun day night" },
             }
             if U.emu then
                 rowsData = {
@@ -26450,7 +26490,6 @@ local lt = 1 + rnd:NextNumber() * 1.4
                     page("Teleport", "Go to a player", openTeleport)
                 end
                 page("Servers", "Browse, hop and join friends", openServers)
-                page("Earth", "3D globe, religions, clocks", function() if S.openEarth then S.openEarth() end end)
                 page("Roblox Home", "Games, friends, profiles", openRoblox)
                 page("Search", "Search the web", openSearch)
                 page("People", "Look up any profile", openPeople)
@@ -29432,7 +29471,6 @@ local lt = 1 + rnd:NextNumber() * 1.4
                     Theme.listeners[#Theme.listeners + 1] = function() if trk.Parent then paint(false) end end
                 end
                 mkBar(414, "Mois7 Admin", "m7", 0.35)
-                capt.TextYAlignment = Enum.TextYAlignment.Top
 
                 -- a little round tag floating between the columns
                 local tag = Instance.new("Frame")
