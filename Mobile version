@@ -14793,7 +14793,7 @@ local lt = 1 + rnd:NextNumber() * 1.4
             -- while it is open closes it (toggle).
             local function overlay(slot, x, y, w, h, name, title)
                 local cascade = 0
-                for _, other in ipairs({ "controls", "settings", "crosshair", "teleport", "profile", "servers", "roblox", "search", "gesture", "emu", "people", "accounts", "chat", "owner", "live", "req", "mic", "keys", "spec", "ball", "esp", "catalog", "versions", "countdown" }) do
+                for _, other in ipairs({ "controls", "settings", "crosshair", "teleport", "profile", "servers", "roblox", "search", "gesture", "emu", "people", "accounts", "chat", "owner", "live", "req", "mic", "keys", "spec", "ball", "esp", "catalog", "versions", "countdown", "earth" }) do
                     if other ~= slot and me[other] and not me[other].closed then
                         cascade = cascade + 1   -- windows stay open side by side: each new one is offset a little
                     end
@@ -15706,6 +15706,441 @@ local lt = 1 + rnd:NextNumber() * 1.4
             end
 
 
+
+            -- ---------- MATCH HOP (voice chat / my age group) ----------
+            -- Roblox's server list (games.roblox.com) only gives player counts and ping. It does NOT say which servers have voice chat or which age
+            -- group is in them, and scripts can't read anyone's age. What a client CAN ask is, for each player already in the server you are in:
+            --   TextChatService:CanUsersChatAsync(you, them)       -> can you two chat (Roblox only allows that inside the same age band), and
+            --   VoiceChatService:IsVoiceEnabledForUserIdAsync(them) -> does that player have voice chat on.
+            -- So "FIND A MATCH" joins a server, counts those players, and keeps hopping (the script is queued across each teleport) until a server has
+            -- enough of them. The goal is saved in NoVR_match.json so it survives the hops; STOP (or reaching the goal) clears it.
+            do
+                local HttpService = game:GetService("HttpService")
+                local TeleportService = game:GetService("TeleportService")
+                local PlayersS = game:GetService("Players")
+                local MF = "NoVR_match.json"
+                local function rd()
+                    local ok, r = pcall(function() return isfile and isfile(MF) and HttpService:JSONDecode(readfile(MF)) end)
+                    if ok and type(r) == "table" and r.mode then return r end
+                    return nil
+                end
+                local function wr(t) pcall(function() if writefile then writefile(MF, HttpService:JSONEncode(t)) end end) end
+                local function clr() pcall(function() if writefile then writefile(MF, "{}") end end) end
+                local function say(t) pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Match hop", Text = t, Duration = 6 }) end) end
+                S.matchRead, S.matchWrite, S.matchClear = rd, wr, clr
+
+                -- counts the other players of THIS server: how many you can chat with, how many have voice on (and can chat with you)
+                function S.matchScan()
+                    local TCS = game:GetService("TextChatService")
+                    local VCS = game:GetService("VoiceChatService")
+                    local r = { others = 0, chat = 0, vc = 0, chatOk = true, voiceOk = true }
+                    for _, pl in ipairs(PlayersS:GetPlayers()) do
+                        if pl ~= lp then
+                            r.others += 1
+                            local canChat, hasVoice = nil, nil
+                            if r.chatOk then
+                                local ok, v = pcall(function() return TCS:CanUsersChatAsync(lp.UserId, pl.UserId) end)
+                                if ok then canChat = v and true or false else r.chatOk = false end
+                            end
+                            if r.voiceOk then
+                                local ok, v = pcall(function() return VCS:IsVoiceEnabledForUserIdAsync(pl.UserId) end)
+                                if ok then hasVoice = v and true or false else r.voiceOk = false end
+                            end
+                            if canChat then r.chat += 1 end
+                            if hasVoice and canChat ~= false then r.vc += 1 end
+                        end
+                    end
+                    return r
+                end
+                function S.matchValue(r, mode)   -- the number that has to reach the goal (nil = this Roblox / executor can't answer it)
+                    if mode == "vc" then return r.voiceOk and r.vc or nil end
+                    return r.chatOk and r.chat or nil
+                end
+
+                local function nextServer(st)
+                    local req = (syn and syn.request) or http_request or request or (fluxus and fluxus.request)
+                    local tried = {}
+                    for _, id in ipairs(st.tried or {}) do tried[id] = true end
+                    tried[game.JobId] = true
+                    local pool, cursor = {}, nil
+                    for _ = 1, 2 do
+                        local url = "https://games.roblox.com/v1/games/" .. game.PlaceId .. "/servers/Public?sortOrder=Desc&limit=100" .. (cursor and ("&cursor=" .. cursor) or "")
+                        local body
+                        local ok, res = pcall(function() return hget(url, true) end)
+                        if ok and type(res) == "string" and #res > 0 then body = res end
+                        if not body and req then
+                            local ok2, rr = pcall(req, { Url = url, Method = "GET" })
+                            if ok2 and rr and (rr.Success or rr.StatusCode == 200) then body = rr.Body end
+                        end
+                        local okj, data = false, nil
+                        if body then okj, data = pcall(HttpService.JSONDecode, HttpService, body) end
+                        if not (okj and type(data) == "table" and type(data.data) == "table") then break end
+                        for _, sv in ipairs(data.data) do
+                            if type(sv) == "table" and sv.id and not tried[sv.id] and tonumber(sv.playing) and tonumber(sv.maxPlayers) and sv.playing >= 2 and sv.playing < sv.maxPlayers then
+                                pool[#pool + 1] = sv
+                            end
+                        end
+                        cursor = data.nextPageCursor
+                        if not cursor then break end
+                        task.wait(0.4)
+                    end
+                    if #pool == 0 then return nil end
+                    return pool[math.random(1, math.min(#pool, 12))]   -- one of the fullest servers (more people = more chances)
+                end
+
+                -- one hop: pick a server nobody tried yet, save the goal, queue this script, teleport
+                function S.matchHop(st, report)
+                    report = report or function() end
+                    if (st.tries or 0) >= (st.max or 15) then
+                        clr()
+                        report("No match after " .. tostring(st.tries) .. " servers. Stopped.")
+                        say("No match found after " .. tostring(st.tries) .. " servers. Stopped.")
+                        return
+                    end
+                    report("Looking for the next server...")
+                    local sv = nextServer(st)
+                    if not sv then
+                        report("Couldn't load the server list (rate limited?). Try again in a few seconds.")
+                        return
+                    end
+                    st.tried = st.tried or {}
+                    st.tried[#st.tried + 1] = game.JobId
+                    while #st.tried > 60 do table.remove(st.tried, 1) end
+                    st.tries = (st.tries or 0) + 1
+                    st.pid = game.PlaceId
+                    wr(st)
+                    local payload = queuePayload()
+                    if EXEC.queue and payload then pcall(EXEC.queue, payload)
+                    else report("This executor can't carry the script across, so it can only hop once.") end
+                    report(("Hop %d/%d: joining %d/%d server..."):format(st.tries, st.max or 15, sv.playing, sv.maxPlayers))
+                    local failed = false
+                    local fc = TeleportService.TeleportInitFailed:Connect(function() failed = true end)
+                    pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, sv.id, lp) end)
+                    task.wait(8)
+                    fc:Disconnect()
+                    if failed then   -- that server refused (full / gone): try another one
+                        st.tried[#st.tried + 1] = sv.id
+                        S.matchHop(st, report)
+                    end
+                end
+
+                -- runs once after joining: is this a match? if not, keep hopping
+                task.spawn(function()
+                    local st = rd()
+                    if not (st and st.pid == game.PlaceId) then return end
+                    task.wait(14)   -- let the other players load in
+                    local ok, r = pcall(S.matchScan)
+                    if not ok then clr() return end
+                    local v = S.matchValue(r, st.mode)
+                    local label = (st.mode == "vc") and "players with voice chat" or "players you can chat with"
+                    if v == nil then
+                        clr()
+                        say("This Roblox / executor can't check " .. label .. ", so the match hop stopped.")
+                    elseif v >= (st.need or 3) then
+                        clr()
+                        say(("Found a match: %d %s (%d players here)."):format(v, label, r.others))
+                    else
+                        say(("%d %s here (need %d). Hop %d/%d..."):format(v, label, st.need or 3, st.tries or 1, st.max or 15))
+                        S.matchHop(st, function() end)
+                    end
+                end)
+            end
+
+
+            -- ---------- EARTH panel (3D globe: largest religion per country, spin it, live clocks) ----------
+            -- The globe is built from small coloured plates (one per 3 degrees of land) inside a ViewportFrame, so it needs no images. Each plate carries the
+            -- LARGEST religion of the country under it (approximate, from Pew Research / CIA World Factbook style estimates; borders are simplified).
+            -- Drag to spin it, wheel / buttons to zoom. The sun side is where it is daytime right now (from the server clock).
+            S.openEarth = function()
+                local p, ent = overlay("earth", 40, 10, 520, 500, "Earth", "3D Earth")
+                if not p then return end
+                local ROWS = {
+                    "........................................................................................................................",
+                    "........................................................................................................................",
+                    ".............................CCCCCCCCCCCCCCCCCCCCCCCCCCC................................................................",
+                    ".........................CCCCCCCCCCCCCCCCCCCCCCCCCCCCC.........CCCCCC......CC.............CCCCC.........................",
+                    "...................CCCCCC.CCCCCCCC..CCCCCCCCCCCCCCCCCC...........C.............CCCC.......CCCCCCCC........CC............",
+                    "..................CCCCCCC.CCCCCCCCC......CCCCCCCCCCCCC.......................CCC...C...CCCCCCCCCCCCCCCC...CC............",
+                    "C....CCCCCCCC...CCCCCCCCCCCCCCCCCCCCCC...CCCCCCCCCCCC.............CCCCC......CC.C.CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC..CCC",
+                    "CCC.CCCCCCCCCCCCCCCCCCCCCCCCCCCCC.CCCCCC..CCCCCCCCC.............CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+                    ".CC.CCCCCCCCCCCCCCCCCCCCCCCCCCCCC.CCCCC...CCCCC.....CCCC.......CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+                    "....CCCCCCCCCCCCCCCCCCCCCCCCC...CCCCCC.....CCC...............CCCCC.CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+                    "......CCCC...CCCCCCCCCCCCCCCC.....CCCCC...................C...CCCC.CNCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC.....",
+                    ".....CC.........CCCCCCCCCCCCCCCCCCCCCCCCC................CCC..CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC......CCC.....",
+                    "................CCCCCCCCCCCCCCCCCCCCCCCCCC..............CCCCCCCCCCCCCCCCCCCCCCCCMMMMMMCCCCCCCCCCCCCCNNCCCCCC....CC......",
+                    ".................CCCCCCCCCCCCCCCCCCCCCCCCC................CCCCCCNNCCCCCCCCCCMMMMMMMMMMMMMCBBBBBBCCBNNNNCCCCC............",
+                    "..................CCCCCCCCCCCCCCCCCCCCCC.CC................CCCCCCCCCCCCCCCCCMMMMMMMMMMMMNNBBBBBBBBBNNNNNNC.C............",
+                    "..................CCCCCCCCCCCCCCCCCCC.C..................CCCCCCCCCCCCC...CCC.MMMMMMMMMMNNNNNBBBBBNNNNNNNC.BBB...........",
+                    "..................CCCCCCCCCCCCCCCCCC.....................CCCC.CCCCMCCMMMMMMMMMMMMMMMMMNNNNNNNNNNNNNNNNNN..BB............",
+                    "...................CCCCCCCCCCCCCCCC......................CCCMMMMCC.C.MMMMMMMMMMMMMMMMNNNNNNNNNNNNNNNNNN..BB.............",
+                    "...................CCCCCCCCCCCCCCCC......................MMMMMMM....C..CMMMMMMMMMMMMMHNNNNNNNNNNNNNN..NBBBB.............",
+                    ".....................CCCCCCCCCCCC.......................MMMMMMMMMMMMMMMJMMMMMMMMMMMMMHNNNNNNNNNNNNNNN..B................",
+                    ".....................CCCCCCCCC..C.......................MMMMMMMMMMMMMMMMMMMM.MMMMMMMHHHHNNNHNNNNNNNNN...................",
+                    "......................CCCCCC....CCC....................MMMMMMMMMMMMMMMMMMMMMM.MMMMMMHHHHHHHHBNNNNNNNF...................",
+                    "......C................CCCCC...CCC....................MMMMMMMMMMMMMMMMMMMMMMMMMM...HHHHHHHMBBNNNNNN.F...................",
+                    "........C................CCC.CC...CCC.................MMMMMMMMMMMMMMMMMMMMMMMMMM....HHHHH..BBBBNN.......................",
+                    "..........................CCCCCC......................MMMMMMMMMMMMMMMMMMC.MMMMM.....HHHH...BBBBB....C...................",
+                    ".............................CCC......................MMMMMMMCMMMMMMMMMMCCMM.........HH.....BBBBN...CC..................",
+                    "...............................CCC.CCCCC...............MMMMCCCCCCMMCMMMCCCMMM........HH.......BN...CCC..................",
+                    "................................CCCCCCCCC..............MCCCCCCCCCCCCCCCCCCCCM.........BB....BB......CC..................",
+                    "..................................CCCCCCCCC..............CCC..CCCCCCCCCCCCMM................MMM...MM....................",
+                    ".................................CCCCCCCCCCC...................CCCCCCCCCCCM.................MMM.MMMMMMM.................",
+                    ".................................CCCCCCCCCCCCC.................CCCCCCCCCCC...................MM.MMMMM.MMMMM.............",
+                    ".................................CCCCCCCCCCCCCCC...............CCCCCCCCCC.....................MM..M.M..MMMMCC.CC........",
+                    ".................................CCCCCCCCCCCCCCCC...............CCCCCCCCC......................MMMMM......MCCC..CC......",
+                    "..................................CCCCCCCCCCCCCC................CCCCCCCCCC..........................MM.....C.CC..C......",
+                    "..................................CCCCCCCCCCCCC.................CCCCCCCCCC..C.........................CCCC.C............",
+                    "...................................CCCCCCCCCCCC.................CCCCCCCCCCCCC........................CCCCCCCC......C...C",
+                    "....................................CCCCCCCCCCC.................CCCCCCCC..CCC......................CCCCCCCCCCC....C.....",
+                    "....................................CCCCCCCCCCC.................CCCCCCCC..CC......................CCCCCCCCCCCCC....C....",
+                    "....................................CCCCCCCC.....................CCCCCCC..CC......................CCCCCCCCCCCCC.........",
+                    "....................................CCCCCCCC.....................CCCCCC...........................CCCCCCCCCCCCC.........",
+                    "....................................CCCCCCC.......................CCCC............................CCCCCCCCCCCCC.........",
+                    "....................................CCCCCC........................CCC.............................CCC....CCCCCC......C..",
+                    "...................................CCCCCC.................................................................CCCC........CC",
+                    "...................................CCCCC....................................................................CC.......CC.",
+                    "...................................CCCC.....................................................................CC......CC..",
+                    "..................................CCCC.............................................................................CC...",
+                    "...................................CCC.............................................A....................................",
+                    "...................................CCC.CC...............................................................................",
+                    "....................................CC..................................................................................",
+                    "........................................................................................................................",
+                    "........................................................................................................................",
+                    "......................................AAA...............................................................................",
+                    ".....................................AA...................................AAAAAAAAA...AAAAAAAAAAAAAAAAAAAAAAAA..........",
+                    "...................................AAAAA................AA.AAAAAAAAAAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA...",
+                    ".................AAAAA...AAAAAAAAAAAAAAA..............AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA...",
+                    ".......AA.AAAAAAAAAAAAAAAAAAAAAAAAAAAA............AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.....",
+                    ".....AA.AAAAAAAAAAAAAAAAAAAAAAAAAAAA..AA..AAAA..AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA....",
+                    "........AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA....",
+                    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                }
+                local COL = { C = Color3.fromRGB(90, 150, 255), M = Color3.fromRGB(70, 200, 120), H = Color3.fromRGB(255, 150, 60), B = Color3.fromRGB(255, 214, 70),
+                              J = Color3.fromRGB(255, 120, 200), F = Color3.fromRGB(190, 120, 70), N = Color3.fromRGB(165, 170, 185), A = Color3.fromRGB(232, 242, 255), ["?"] = Color3.fromRGB(90, 90, 100) }
+                local DIM, OCEAN = Color3.fromRGB(48, 54, 78), Color3.fromRGB(14, 26, 62)
+                local MODES = { { "ALL", "*", "All" }, { "CHRISTIAN", "C", "Christianity" }, { "MUSLIM", "M", "Islam" }, { "HINDU", "H", "Hinduism" },
+                                { "BUDDHIST", "B", "Buddhism" }, { "JEWISH", "J", "Judaism" }, { "FOLK", "F", "Folk / traditional" }, { "NO RELIGION", "N", "Unaffiliated" } }
+                local mode, spin, sunOn, h12 = "*", true, true, false
+                local yaw, lat, dist = math.rad(10), math.rad(20), 3.2
+
+                local function eb(text)
+                    local b = Instance.new("TextButton")
+                    b.AutoButtonColor = false
+                    b.BackgroundColor3 = PINK
+                    b.BackgroundTransparency = 0.8
+                    b.BorderSizePixel = 0
+                    b.Text = text
+                    b.Font = Enum.Font.GothamBold
+                    b.TextSize = 11
+                    b.TextColor3 = WHITE
+                    b.ZIndex = 5
+                    b.Parent = p
+                    corner(b, 9)
+                    b.InputBegan:Connect(function(io) if isPress(io) then ripple(b, io, fit.Scale) end end)
+                    return b
+                end
+                local mBtns = {}
+                for i, m in ipairs(MODES) do mBtns[i] = eb(m[1]) end
+                local legend = lbl(p, "", 20, 112, 480, 18, 11, WHITE, Enum.Font.GothamMedium)
+                legend.RichText = true
+
+                local vp = Instance.new("ViewportFrame")
+                vp.BackgroundColor3 = Color3.fromRGB(6, 8, 22)
+                vp.BorderSizePixel = 0
+                vp.Active = true
+                vp.ZIndex = 3
+                vp:SetAttribute("tc", true)
+                vp.Parent = p
+                corner(vp, 12)
+                local cam = Instance.new("Camera")
+                cam.FieldOfView = 40
+                cam.Parent = vp
+                vp.CurrentCamera = cam
+                local world = Instance.new("Model")
+                world.Parent = vp
+                local ocean = Instance.new("Part")
+                ocean.Shape = Enum.PartType.Ball
+                ocean.Size = Vector3.new(1.99, 1.99, 1.99)
+                ocean.Anchored, ocean.CanCollide, ocean.CanQuery, ocean.CanTouch, ocean.CastShadow = true, false, false, false, false
+                ocean.Material = Enum.Material.SmoothPlastic
+                ocean.Color = OCEAN
+                ocean.Parent = world
+
+                local cells, landN, built = {}, 0, false
+                local function colorFor(code)
+                    if code == "A" or code == "?" then return (mode == "*") and COL[code] or DIM end
+                    if mode == "*" then return COL[code] end
+                    return (code == mode) and COL[code] or DIM
+                end
+                local function paint()
+                    local hit = 0
+                    for _, c in ipairs(cells) do
+                        c.part.Color = colorFor(c.code)
+                        if c.code == mode then hit += 1 end
+                    end
+                    for i, m in ipairs(MODES) do mBtns[i].BackgroundTransparency = (m[2] == mode) and 0.12 or 0.8 end
+                    if mode == "*" then
+                        legend.Text = '<font color="#5a96ff">■</font> Christian  <font color="#46c878">■</font> Muslim  <font color="#ff963c">■</font> Hindu  <font color="#ffd646">■</font> Buddhist  <font color="#ff78c8">■</font> Jewish  <font color="#be7846">■</font> Folk  <font color="#a5aab9">■</font> None'
+                    else
+                        local name = "?"
+                        for _, m in ipairs(MODES) do if m[2] == mode then name = m[3] end end
+                        legend.Text = ("Highlighting <b>%s</b>: largest religion on %d%% of the land shown"):format(name, landN > 0 and math.floor(hit * 100 / landN + 0.5) or 0)
+                    end
+                end
+                task.spawn(function()
+                    local n = 0
+                    for i = 1, #ROWS do
+                        local row = ROWS[i]
+                        local la = math.rad(90 - 1.5 - 3 * (i - 1))
+                        local cl, sl = math.cos(la), math.sin(la)
+                        for j = 1, #row do
+                            local ch = string.sub(row, j, j)
+                            if ch ~= "." then
+                                local lo = math.rad(-180 + 1.5 + 3 * (j - 1))
+                                local pos = Vector3.new(cl * math.sin(lo), sl, cl * math.cos(lo))
+                                local part = Instance.new("Part")
+                                part.Anchored, part.CanCollide, part.CanQuery, part.CanTouch, part.CastShadow = true, false, false, false, false
+                                part.Material = Enum.Material.SmoothPlastic
+                                part.Size = Vector3.new(math.max(0.0545 * cl, 0.014), 0.0545, 0.02)
+                                part.CFrame = CFrame.lookAt(pos, pos * 2)
+                                part.Color = COL[ch] or COL["?"]
+                                part.Parent = world
+                                cells[#cells + 1] = { part = part, code = ch }
+                                if ch ~= "A" and ch ~= "?" then landN += 1 end
+                                n += 1
+                                if n % 300 == 0 then
+                                    task.wait()
+                                    if ent.closed then return end
+                                end
+                            end
+                        end
+                    end
+                    built = true
+                    paint()
+                end)
+                for i, m in ipairs(MODES) do
+                    mBtns[i].Activated:Connect(function() mode = m[2]; if built then paint() end end)
+                end
+
+                -- clocks
+                local clkLocal  = lbl(p, "", 20, 0, 480, 16, 12, WHITE, Enum.Font.GothamBold)
+                local clkServer = lbl(p, "", 20, 0, 480, 16, 12, WHITE, Enum.Font.GothamBold)
+                local clkUtc    = lbl(p, "", 20, 0, 480, 16, 11, MUTED, Enum.Font.GothamMedium)
+                for _, l in ipairs({ clkLocal, clkServer, clkUtc }) do l.RichText = true end
+                local note = lbl(p, "Largest religion per country (approximate, Pew / CIA estimates; borders simplified).", 20, 0, 480, 14, 10, MUTED, Enum.Font.GothamMedium)
+                local zOut, zIn = eb("ZOOM -"), eb("ZOOM +")
+                local spinB, sunB, hB = eb("SPIN"), eb("SUN"), eb("24H")
+                local function paintBtns()
+                    spinB.BackgroundTransparency = spin and 0.12 or 0.8
+                    sunB.BackgroundTransparency = sunOn and 0.12 or 0.8
+                    hB.Text = h12 and "12H" or "24H"
+                end
+                zOut.Activated:Connect(function() dist = math.min(dist * 1.2, 6) end)
+                zIn.Activated:Connect(function() dist = math.max(dist / 1.2, 1.5) end)
+                spinB.Activated:Connect(function() spin = not spin; paintBtns() end)
+                sunB.Activated:Connect(function() sunOn = not sunOn; paintBtns() end)
+                hB.Activated:Connect(function() h12 = not h12; paintBtns() end)
+                paintBtns()
+
+                local function relayout(nw, nh)
+                    local inner = nw - 40
+                    local bw = (inner - 18) / 4
+                    for i, b in ipairs(mBtns) do
+                        local r, c = math.floor((i - 1) / 4), (i - 1) % 4
+                        b.Position = UDim2.fromOffset(20 + c * (bw + 6), 54 + r * 30)
+                        b.Size = UDim2.fromOffset(bw, 26)
+                    end
+                    legend.Size = UDim2.fromOffset(inner, 18)
+                    vp.Position = UDim2.fromOffset(20, 136)
+                    vp.Size = UDim2.fromOffset(inner, math.max(nh - 136 - 124, 120))   -- 124 = clocks (3 lines) + buttons + note + padding
+                    local vy = 136 + vp.Size.Y.Offset + 6
+                    clkLocal.Position = UDim2.fromOffset(20, vy)
+                    clkServer.Position = UDim2.fromOffset(20, vy + 18)
+                    clkUtc.Position = UDim2.fromOffset(20, vy + 36)
+                    for _, l in ipairs({ clkLocal, clkServer, clkUtc }) do l.Size = UDim2.fromOffset(inner, 16) end
+                    local by = vy + 56
+                    local w5 = (inner - 24) / 5
+                    for i, b in ipairs({ zOut, zIn, spinB, sunB, hB }) do
+                        b.Position = UDim2.fromOffset(20 + (i - 1) * (w5 + 6), by)
+                        b.Size = UDim2.fromOffset(w5, 28)
+                    end
+                    note.Position = UDim2.fromOffset(20, by + 32)
+                    note.Size = UDim2.fromOffset(inner, 14)
+                end
+                ent.onResize = relayout
+                relayout(ent.w, ent.h)
+
+                -- drag to spin
+                local UIS2 = game:GetService("UserInputService")
+                local dragging, last = false, nil
+                vp.InputBegan:Connect(function(io)
+                    if io.UserInputType == Enum.UserInputType.MouseButton1 or io.UserInputType == Enum.UserInputType.Touch then
+                        dragging, last = true, io.Position
+                    end
+                end)
+                local cIn, cEnd
+                cIn = UIS2.InputChanged:Connect(function(io)
+                    if ent.closed then cIn:Disconnect() return end
+                    if dragging and (io.UserInputType == Enum.UserInputType.MouseMovement or io.UserInputType == Enum.UserInputType.Touch) and last then
+                        local d = io.Position - last
+                        last = io.Position
+                        local k = 0.008 * (dist / 3.2)
+                        yaw = yaw - d.X * k
+                        lat = math.clamp(lat + d.Y * k, -1.4, 1.4)
+                    end
+                end)
+                cEnd = UIS2.InputEnded:Connect(function(io)
+                    if ent.closed then cEnd:Disconnect() return end
+                    if io.UserInputType == Enum.UserInputType.MouseButton1 or io.UserInputType == Enum.UserInputType.Touch then dragging = false end
+                end)
+                vp.InputChanged:Connect(function(io)
+                    if io.UserInputType == Enum.UserInputType.MouseWheel then dist = math.clamp(dist - io.Position.Z * 0.25, 1.5, 6) end
+                end)
+
+                local function hms(t, utc)
+                    local f = h12 and "%I:%M:%S %p" or "%H:%M:%S"
+                    return os.date((utc and "!" or "") .. f, math.floor(t))
+                end
+                local function uptime(sec)
+                    sec = math.floor(sec)
+                    return ("%dh %02dm %02ds"):format(math.floor(sec / 3600), math.floor(sec / 60) % 60, sec % 60)
+                end
+                local lastClock, rs = 0, nil
+                rs = game:GetService("RunService").RenderStepped:Connect(function(dt)
+                    if ent.closed then rs:Disconnect() return end
+                    if spin and not dragging then yaw = yaw + dt * 0.12 end
+                    cam.CFrame = CFrame.lookAt(Vector3.new(dist * math.cos(lat) * math.sin(yaw), dist * math.sin(lat), dist * math.cos(lat) * math.cos(yaw)), Vector3.zero)
+                    local now = os.clock()
+                    if now - lastClock >= 0.25 then
+                        lastClock = now
+                        local nowT = os.time()
+                        local srv = workspace:GetServerTimeNow()
+                        local tz = os.date("%z", nowT)
+                        local tzs = (#tz == 5) and (tz:sub(1, 3) .. ":" .. tz:sub(4, 5)) or tz
+                        clkLocal.Text = ('Local time  <font color="#ffffff">%s</font>  <font color="#c4b8f0">%s  (UTC%s)</font>'):format(hms(nowT), os.date("%a %d %b", nowT), tzs)
+                        clkServer.Text = ('Server time (your time zone)  <font color="#ffffff">%s</font>  <font color="#c4b8f0">%s</font>'):format(hms(srv), os.date("%a %d %b", math.floor(srv)))
+                        clkUtc.Text = ("Server UTC %s   |   server running for %s   |   clock offset %+.1fs"):format(hms(srv, true), uptime(workspace.DistributedGameTime), srv - nowT)
+                        -- the sun: where it is noon right now (UTC from the server clock)
+                        if sunOn then
+                            local u = os.date("!*t", math.floor(srv))
+                            local hrs = u.hour + u.min / 60 + u.sec / 3600
+                            local slon = math.rad(-(hrs - 12) * 15)
+                            local sla = math.rad(23.44 * math.sin(2 * math.pi * (u.yday - 81) / 365))
+                            local sun = Vector3.new(math.cos(sla) * math.sin(slon), math.sin(sla), math.cos(sla) * math.cos(slon))
+                            vp.LightDirection = -sun
+                            vp.Ambient = Color3.fromRGB(62, 66, 92)
+                            vp.LightColor = Color3.fromRGB(255, 250, 238)
+                        else
+                            vp.LightDirection = Vector3.new(-0.3, -0.4, -1)
+                            vp.Ambient = Color3.fromRGB(205, 205, 215)
+                            vp.LightColor = Color3.fromRGB(70, 70, 70)
+                        end
+                    end
+                end)
+                Theme.recolor(p)
+            end
+
             -- ---------- SERVER BROWSER panel (servers of THIS game + join a friend) ----------
             local function openServers()
                 local p, ent = overlay("servers", 50, 10, 460, 440, "Servers", "Server browser")
@@ -15739,6 +16174,7 @@ local lt = 1 + rnd:NextNumber() * 1.4
 
                 local tabS = mkBtn("SERVERS", 20, 56, 120, 28)
                 local tabF = mkBtn("FRIENDS", 148, 56, 120, 28)
+                local tabM = mkBtn("MATCH", 276, 56, 120, 28)
                 local rf   = mkBtn("REFRESH", 0, 14, 70, 28, 11)
                 rf.Position = UDim2.new(1, -120, 0, 14)
                 rf.BackgroundTransparency = 0.35
@@ -15769,6 +16205,20 @@ local lt = 1 + rnd:NextNumber() * 1.4
                 box.Parent = p
                 corner(box, 9)
                 local bpad = Instance.new("UIPadding"); bpad.PaddingLeft = UDim.new(0, 12); bpad.Parent = box
+
+                -- match tab (voice chat / my age group)
+                local mMode, mNeed = "age", 3
+                local mInfo = lbl(p, "", 20, 94, 420, 52, 12, WHITE, Enum.Font.GothamMedium)
+                mInfo.TextWrapped = true; mInfo.TextTruncate = Enum.TextTruncate.None; mInfo.TextYAlignment = Enum.TextYAlignment.Top; mInfo.RichText = true
+                local mAge  = mkBtn("MY AGE GROUP", 20, 156, 136, 28)
+                local mVC   = mkBtn("VOICE CHAT", 162, 156, 136, 28)
+                local needB = mkBtn("NEED: 3", 304, 156, 136, 28)
+                local goB   = mkBtn("FIND A MATCH", 20, 194, 205, 32)
+                local stopB = mkBtn("STOP", 235, 194, 205, 32)
+                local chkB  = mkBtn("CHECK THIS SERVER", 20, 234, 420, 28)
+                local mNote = lbl(p, "Roblox doesn't publish voice chat or age for other servers, and scripts can't read anyone's age. So this joins servers one by one, counts the players you can chat with (Roblox only lets the same age band chat) or who have voice on, and keeps hopping until it finds enough. Other age bands can't be targeted.", 20, 312, 420, 80, 11, MUTED, Enum.Font.GothamMedium)
+                mNote.TextWrapped = true; mNote.TextTruncate = Enum.TextTruncate.None; mNote.TextYAlignment = Enum.TextYAlignment.Top
+                local matchObjs = { mInfo, mAge, mVC, needB, goB, stopB, chkB, mNote }
 
                 local status = lbl(p, "", 20, 166, 420, 16, 11, MUTED, Enum.Font.GothamBold, Enum.TextXAlignment.Center)
 
@@ -15806,6 +16256,14 @@ local lt = 1 + rnd:NextNumber() * 1.4
                     mLow.Position = UDim2.fromOffset(20 + (mw + 8) * 2, 132)
                     mLow.Size = UDim2.fromOffset(mw, 28)
                     box.Size = UDim2.fromOffset(inner, 30)
+                    mInfo.Size = UDim2.fromOffset(inner, 52)
+                    mAge.Size = UDim2.fromOffset(mw, 28)
+                    mVC.Position = UDim2.fromOffset(20 + mw + 8, 156); mVC.Size = UDim2.fromOffset(mw, 28)
+                    needB.Position = UDim2.fromOffset(20 + (mw + 8) * 2, 156); needB.Size = UDim2.fromOffset(mw, 28)
+                    goB.Size = UDim2.fromOffset(half, 32)
+                    stopB.Position = UDim2.fromOffset(20 + half + 10, 194); stopB.Size = UDim2.fromOffset(half, 32)
+                    chkB.Size = UDim2.fromOffset(inner, 28)
+                    mNote.Size = UDim2.fromOffset(inner, math.max(nh - 312 - 12, 40))
                     status.Size = UDim2.fromOffset(inner, 16)
                     local top = (tab == "servers") and 188 or 154
                     sc.Size = UDim2.fromOffset(nw - 24, math.max(nh - top - 12, 60))
@@ -16029,15 +16487,62 @@ local lt = 1 + rnd:NextNumber() * 1.4
                 end
                 box:GetPropertyChangedSignal("Text"):Connect(function() if tab == "friends" then renderFriends() end end)
 
+                local function paintMatch()
+                    mAge.BackgroundTransparency = (mMode == "age") and 0.15 or 0.8
+                    mVC.BackgroundTransparency = (mMode == "vc") and 0.15 or 0.8
+                    needB.Text = "NEED: " .. mNeed
+                end
+                function S.matchRefresh()
+                    paintMatch()
+                    local st = S.matchRead()
+                    if st then status.Text = ("Match hop running: hop %d/%d, goal %d %s"):format(st.tries or 0, st.max or 15, st.need or 3, st.mode == "vc" and "with voice" or "to chat with") end
+                    mInfo.Text = "Checking this server..."
+                    task.spawn(function()
+                        local ok, r = pcall(S.matchScan)
+                        if ent.closed or tab ~= "match" then return end
+                        if not ok then mInfo.Text = "Couldn't check this server." return end
+                        local t = ("This server: <b>%d</b> other players\n"):format(r.others)
+                        t = t .. (r.chatOk and ("<b>%d</b> you can chat with (your age band)\n"):format(r.chat) or "Can't check who you can chat with on this Roblox / executor\n")
+                        t = t .. (r.voiceOk and ("<b>%d</b> have voice chat on"):format(r.vc) or "Can't check voice chat on this Roblox / executor")
+                        mInfo.Text = t
+                    end)
+                end
+                mAge.Activated:Connect(function() mMode = "age"; paintMatch() end)
+                mVC.Activated:Connect(function() mMode = "vc"; paintMatch() end)
+                needB.Activated:Connect(function() mNeed = (mNeed == 1) and 3 or ((mNeed == 3) and 5 or 1); paintMatch() end)
+                chkB.Activated:Connect(function() S.matchRefresh() end)
+                stopB.Activated:Connect(function() S.matchClear(); status.Text = "Stopped." end)
+                goB.Activated:Connect(function()
+                    if joining then return end
+                    status.Text = "Checking this server first..."
+                    task.spawn(function()
+                        local ok, r = pcall(S.matchScan)
+                        local v = ok and S.matchValue(r, mMode) or nil
+                        if v == nil then status.Text = "This Roblox / executor can't check that, so a match can't be found." return end
+                        if v >= mNeed then status.Text = ("This server already matches (%d). Staying here."):format(v) return end
+                        local st = { mode = mMode, need = mNeed, tries = 0, max = 15, tried = {}, pid = game.PlaceId }
+                        S.matchWrite(st)
+                        joining = true
+                        S.matchHop(st, function(t) if not ent.closed then status.Text = t end end)
+                        joining = false
+                    end)
+                end)
+
                 local function setTab(t)
                     tab = t
                     relayout(ent.w, ent.h)
                     local srv = (t == "servers")
                     for _, o in ipairs({ rejoinB, hopB, mFast, mHigh, mLow }) do o.Visible = srv end
-                    box.Visible = not srv
+                    box.Visible = (t == "friends")
+                    for _, o in ipairs(matchObjs) do o.Visible = (t == "match") end
+                    sc.Visible = (t ~= "match")
                     tabS.BackgroundTransparency = srv and 0.15 or 0.8
-                    tabF.BackgroundTransparency = srv and 0.8 or 0.15
-                    if srv then
+                    tabF.BackgroundTransparency = (t == "friends") and 0.15 or 0.8
+                    tabM.BackgroundTransparency = (t == "match") and 0.15 or 0.8
+                    if t == "match" then
+                        status.Position = UDim2.fromOffset(20, 274)
+                        S.matchRefresh()
+                    elseif srv then
                         status.Position = UDim2.fromOffset(20, 166)
                         sc.Position = UDim2.fromOffset(12, 188)
                         loadServers()
@@ -16057,6 +16562,7 @@ local lt = 1 + rnd:NextNumber() * 1.4
 
                 tabS.Activated:Connect(function() setTab("servers") end)
                 tabF.Activated:Connect(function() setTab("friends") end)
+                tabM.Activated:Connect(function() setTab("match") end)
                 mFast.Activated:Connect(function() setMode("fast") end)
                 mHigh.Activated:Connect(function() setMode("highest") end)
                 mLow.Activated:Connect(function() setMode("lowest") end)
@@ -18026,6 +18532,7 @@ local lt = 1 + rnd:NextNumber() * 1.4
                     tile(10, "My ID", "Copy your user ID", function() copy(tostring(lp.UserId), "your ID") end)
                     tile(11, "Charts", "Every game chart", function() showCharts() end)
                     tile(12, "Avatar", "What you are wearing", function() showAvatar(lp.UserId, nil) end)
+                    tile(13, "Earth", "3D globe, religions, live clocks", function() if S.openEarth then S.openEarth() end end)
                     Theme.recolor(page)
                 end
 
@@ -19549,7 +20056,7 @@ local lt = 1 + rnd:NextNumber() * 1.4
             end
             U.openPeople = openPeople
             S.ovl = { settings = openSettings, controls = openControls, servers = openServers, roblox = openRoblox,
-                      search = openSearch, people = openPeople, gesture = openGesture, crosshair = openCrosshair, teleport = openTeleport }
+                      search = openSearch, people = openPeople, gesture = openGesture, crosshair = openCrosshair, teleport = openTeleport, earth = function() S.openEarth() end }
 
             -- ---------- PROFILE panel (your Roblox profile info) ----------
             local function openProfile()
@@ -20257,7 +20764,8 @@ local lt = 1 + rnd:NextNumber() * 1.4
                 { "Fly",                  "WASD, Space / Shift", "View", "WASD",  "fly move wasd space shift" },
                 { "Third person",         "P, zoom I / O",      "View",  "P",     "third person camera zoom p i o" },
                 { "Camera views",         "C (cycle), zoom I / O", "View", "C",   "camera view c second pov 2nd front hand pov follow" },
-                { "Server browser",       "Dock: server icon",  "Menus", "Dock",  "server browser join friend servers ping fast highest lowest hop rejoin" },
+                { "Server browser",       "Dock: server icon",  "Menus", "Dock",  "server browser join friend servers ping fast highest lowest hop rejoin voice chat age group match" },
+                { "Earth globe",          "Start menu: Earth",  "Menus", "Start", "earth globe 3d world map religion religions clock time server time local time sun day night" },
             }
             if U.emu then
                 rowsData = {
@@ -23107,6 +23615,7 @@ local lt = 1 + rnd:NextNumber() * 1.4
                     page("Teleport", "Go to a player", openTeleport)
                 end
                 page("Servers", "Browse, hop and join friends", openServers)
+                page("Earth", "3D globe, religions, clocks", function() if S.openEarth then S.openEarth() end end)
                 page("Roblox Home", "Games, friends, profiles", openRoblox)
                 page("Search", "Search the web", openSearch)
                 page("People", "Look up any profile", openPeople)
