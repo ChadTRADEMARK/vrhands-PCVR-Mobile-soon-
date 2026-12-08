@@ -36273,21 +36273,42 @@ local lt = 1 + rnd:NextNumber() * 1.4
                 if ent and ent.scrollify then ent.scrollify(54) end
             end
 
-            -- ===== SPEED BAR: a slider at the bottom of the screen that sets how fast you walk (PC and mobile) =====
-            S.spd = { mul = 1, min = 0.25, max = 6, base = setmetatable({}, { __mode = "k" }), last = setmetatable({}, { __mode = "k" }), shown = true }
-            function S.spdF(mul) return math.clamp(math.log(mul / S.spd.min) / math.log(S.spd.max / S.spd.min), 0, 1) end
-            function S.spdMul(f) return S.spd.min * (S.spd.max / S.spd.min) ^ f end
+            -- ===== SPEED BAR: a slider + a typing box at the bottom of the screen that set how fast you move (PC and mobile) =====
+            -- The number is the same speed value as the Settings speed slider (16 = the normal speed, S.moveK = number / 100), so both stay in sync.
+            -- It sits above every menu (DisplayOrder 2000), so you can change it while menus are open. [ and ] change it from the keyboard.
+            S.spd = { base = setmetatable({}, { __mode = "k" }), last = setmetatable({}, { __mode = "k" }), shown = true, shownN = nil }
+            function S.spdN() return math.clamp(math.floor((S.moveK or 0.16) * 100 + 0.5), 1, 500) end
+            function S.spdF(n) return math.clamp(math.log(math.max(n, 1)) / math.log(100), 0, 1) end
+            function S.spdSet(n)
+                n = math.clamp(math.floor(n + 0.5), 1, 500)
+                S.moveK = n / 100
+                pcall(S.spdShow)
+            end
+            -- show the current number everywhere on the bar (also when the Settings slider changed it)
+            function S.spdShow()
+                local D = S.spd
+                local n = S.spdN()
+                if D.shownN == n then return end
+                D.shownN = n
+                local f = S.spdF(n)
+                if D.box and not D.box:IsFocused() then D.box.Text = tostring(n) end
+                if D.fill then D.fill.Size = UDim2.new(f, 0, 1, 0) end
+                if D.thumb and not D.drag then D.thumb.Position = UDim2.new(f, 0, 0.5, 0) end
+                if D.sub then D.sub.Text = string.format("%.1fx normal", n / 16) end
+            end
+            -- humanoid walking (the third-person / own-camera modes) uses WalkSpeed: scale it too
             function S.spdApply()
                 local D = S.spd
                 local ch = lp.Character
                 local hum = ch and ch:FindFirstChildOfClass("Humanoid")
                 if not hum then return end
+                local mul = S.spdN() / 16
                 local cur = hum.WalkSpeed
                 if D.base[hum] == nil then D.base[hum] = cur end
                 -- if the game itself changed the speed (sprint, a power-up), take that as the new normal
                 if D.last[hum] ~= nil and cur ~= D.last[hum] and cur ~= D.base[hum] then D.base[hum] = cur end
-                local want = D.base[hum] * D.mul
-                if math.abs(D.mul - 1) < 0.02 then want = D.base[hum] end
+                local want = D.base[hum] * mul
+                if math.abs(mul - 1) < 0.02 then want = D.base[hum] end
                 if cur ~= want then hum.WalkSpeed = want end
                 D.last[hum] = want
             end
@@ -36297,89 +36318,114 @@ local lt = 1 + rnd:NextNumber() * 1.4
                 local sg = Instance.new("ScreenGui")
                 sg.Name = "NoVR_SpeedBar"
                 sg.ResetOnSpawn = false
-                sg.DisplayOrder = 60
+                sg.DisplayOrder = 2000
+                sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
                 pcall(function() sg.ScreenInsets = Enum.ScreenInsets.None end)
-                local okp = pcall(function() sg.Parent = lp:WaitForChild("PlayerGui", 5) end)
-                if not okp or not sg.Parent then pcall(function() sg.Parent = (gethui and gethui()) or game:GetService("CoreGui") end) end
+                local okp = pcall(function() sg.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
+                if not okp or not sg.Parent then pcall(function() sg.Parent = lp:WaitForChild("PlayerGui", 5) end) end
                 D.gui = sg
                 local vw = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X or 1000
-                local W = math.clamp(math.floor(vw * (IS_MOBILE and 0.42 or 0.3)), 220, 360)
+                local W = math.clamp(math.floor(vw * (IS_MOBILE and 0.46 or 0.32)), 250, 380)
                 local root = Instance.new("Frame")
                 root.AnchorPoint = Vector2.new(0.5, 1)
                 root.Position = UDim2.new(0.5, 0, 1, -14)
-                root.Size = UDim2.fromOffset(W, 58)
+                root.Size = UDim2.fromOffset(W, 64)
                 root.BackgroundColor3 = Color3.fromRGB(18, 10, 40)
-                root.BackgroundTransparency = 0.18
+                root.BackgroundTransparency = 0.12
                 root.BorderSizePixel = 0
+                root.Active = true
                 root.Parent = sg
                 corner(root, 18)
-                local st = stroke(root, PINK, 1.6, 0.15)
+                local st = stroke(root, PINK, 1.6, 0.1)
                 local sgd = Instance.new("UIGradient")
                 sgd.Color = ColorSequence.new(PINK, VIOLET)
                 sgd.Rotation = 20
                 sgd.Parent = st
                 local bg = Instance.new("UIGradient")
-                bg.Color = ColorSequence.new(Color3.fromRGB(40, 20, 85), Color3.fromRGB(14, 8, 32))
+                bg.Color = ColorSequence.new(Color3.fromRGB(44, 22, 92), Color3.fromRGB(14, 8, 32))
                 bg.Rotation = 90
                 bg.Parent = root
-                lbl(root, "SPEED", 16, 7, 90, 18, 12, PINK, Enum.Font.GothamBlack)
-                local val = Instance.new("TextButton")
-                val.AutoButtonColor = false
-                val.BackgroundTransparency = 1
-                val.Position = UDim2.fromOffset(W - 118, 4)
-                val.Size = UDim2.fromOffset(102, 22)
-                val.Font = Enum.Font.GothamBlack
-                val.TextSize = 15
-                val.TextColor3 = WHITE
-                val.TextXAlignment = Enum.TextXAlignment.Right
-                val.Text = ""
-                val.ZIndex = 4
-                val.Parent = root
-                local function fmt()
-                    local ch = lp.Character
-                    local hum = ch and ch:FindFirstChildOfClass("Humanoid")
-                    val.Text = string.format("%.2fx", D.mul)
-                end
-                fmt()
-                local track, thumb = hslider(root, 16, 36, W - 32, S.spdF(D.mul), false, function(f, done)
-                    D.mul = math.floor(S.spdMul(f) * 20 + 0.5) / 20
-                    if D.fill then D.fill.Size = UDim2.new(f, 0, 1, 0) end
-                    fmt()
-                    pcall(S.spdApply)
+                lbl(root, "SPEED", 16, 6, 70, 16, 12, PINK, Enum.Font.GothamBlack)
+                D.sub = lbl(root, "", 16, 21, 110, 12, 9, MUTED, Enum.Font.GothamMedium)
+                -- type a speed and press Enter
+                local box = Instance.new("TextBox")
+                box.Position = UDim2.fromOffset(W - 126, 6)
+                box.Size = UDim2.fromOffset(70, 26)
+                box.BackgroundColor3 = Color3.fromRGB(32, 18, 66)
+                box.BorderSizePixel = 0
+                box.Font = Enum.Font.GothamBlack
+                box.TextSize = 15
+                box.TextColor3 = WHITE
+                box.PlaceholderText = "type"
+                box.PlaceholderColor3 = MUTED
+                box.ClearTextOnFocus = true
+                box.Text = ""
+                box.ZIndex = 4
+                box.Parent = root
+                corner(box, 9)
+                stroke(box, PINK, 1, 0.5)
+                D.box = box
+                box.FocusLost:Connect(function()
+                    local v = tonumber((box.Text:gsub("[^%d%.]", "")))
+                    if v then S.spdSet(v) end
+                    D.shownN = nil
+                    S.spdShow()
+                end)
+                local rs = Instance.new("TextButton")
+                rs.AutoButtonColor = false
+                rs.Position = UDim2.fromOffset(W - 50, 6)
+                rs.Size = UDim2.fromOffset(36, 26)
+                rs.BackgroundColor3 = Color3.fromRGB(110, 60, 220)
+                rs.BorderSizePixel = 0
+                rs.Font = Enum.Font.GothamBlack
+                rs.TextSize = 10
+                rs.TextColor3 = WHITE
+                rs.Text = "16"
+                rs.ZIndex = 4
+                rs.Parent = root
+                corner(rs, 9)
+                rs.Activated:Connect(function() S.spdSet(16) end)
+                local track, thumb = hslider(root, 16, 44, W - 32, S.spdF(S.spdN()), false, function(f, done)
+                    S.spd.drag = not done
+                    S.spdSet(100 ^ f)
                 end)
                 track.Size = UDim2.fromOffset(W - 32, 10)
                 track.BackgroundTransparency = 0.75
                 local fill = Instance.new("Frame")
-                fill.Size = UDim2.new(S.spdF(D.mul), 0, 1, 0)
+                fill.Size = UDim2.new(S.spdF(S.spdN()), 0, 1, 0)
                 fill.BackgroundColor3 = Color3.new(1, 1, 1)
                 fill.BorderSizePixel = 0
                 fill.ZIndex = 2
                 fill.Parent = track
                 corner(fill, 5)
                 grad(fill, VIOLET, PINK, 0)
-                D.fill = fill
-                -- 1x mark on the bar
+                D.fill, D.thumb = fill, thumb
+                -- mark for the normal speed (16)
                 local mk = Instance.new("Frame")
                 mk.AnchorPoint = Vector2.new(0.5, 0.5)
-                mk.Position = UDim2.new(S.spdF(1), 0, 0.5, 0)
+                mk.Position = UDim2.new(S.spdF(16), 0, 0.5, 0)
                 mk.Size = UDim2.fromOffset(2, 16)
                 mk.BackgroundColor3 = WHITE
                 mk.BackgroundTransparency = 0.5
                 mk.BorderSizePixel = 0
                 mk.ZIndex = 2
                 mk.Parent = track
-                -- tap the number to go back to normal speed
-                val.Activated:Connect(function()
-                    D.mul = 1
-                    thumb.Position = UDim2.new(S.spdF(1), 0, 0.5, 0)
-                    fill.Size = UDim2.new(S.spdF(1), 0, 1, 0)
-                    fmt()
-                    pcall(S.spdApply)
-                end)
                 pcall(function() Theme.recolor(root) end)
                 D.root = root
+                D.shownN = nil
+                S.spdShow()
                 if not D.conn then
-                    D.conn = game:GetService("RunService").Heartbeat:Connect(function() pcall(S.spdApply) end)
+                    local UIS2 = game:GetService("UserInputService")
+                    D.conn = game:GetService("RunService").Heartbeat:Connect(function()
+                        pcall(S.spdApply)
+                        pcall(S.spdShow)
+                    end)
+                    D.key = UIS2.InputBegan:Connect(function(io, gp)
+                        if UIS2:GetFocusedTextBox() then return end
+                        local k = io.KeyCode
+                        if k == Enum.KeyCode.LeftBracket then S.spdSet(S.spdN() * 0.85 - 0.5)
+                        elseif k == Enum.KeyCode.RightBracket then S.spdSet(S.spdN() * 1.18 + 0.5) end
+                    end)
                 end
                 root.Visible = D.shown
             end
