@@ -81,7 +81,7 @@ local UPDATE_URL = "https://raw.githubusercontent.com/ChadTRADEMARK/vrhands-PCVR
 --   2.0.4 -> 2.0.5 ... 2.0.12 -> 2.1.0 ... 2.1.12 -> 2.2.0 ... 2.12.12 -> 3.0.0
 -- Your Discord/status feed ("version" in status.json) should use the same pattern, and the script
 -- compares versions as NUMBERS (so 2.0.12 is newer than 2.0.4, and 2.1.0 is newer than 2.0.12).
-local SCRIPT_VERSION = "2.0.10"
+local SCRIPT_VERSION = "2.2.7"
 -- Optional: RAW link to a small JSON file YOU host. It feeds the Banwave / Key system / Script rows.
 -- Leave "" to skip. Example file:
 --   { "banwave": "clear", "banwave_note": "No wave reported",
@@ -44444,8 +44444,10 @@ end
 -- reads the saved copy, and if that file is not there it downloads the script from GitHub instead.
 local OUTER_STUB = [=[
 local env = (getgenv and getgenv()) or _G
-if env.NoVR_StubJob == game.JobId then return end
+local function lg(m) pcall(function() if appendfile then appendfile("NoVR_rejoin_log.txt", os.date("%X") .. "  after rejoin: " .. m .. "\n") end end) end
+if env.NoVR_StubJob == game.JobId then lg("second start ignored") return end
 env.NoVR_StubJob = game.JobId
+lg("starter ran")
 pcall(function() if delfile and isfile and isfile("NoVR_pending.txt") then delfile("NoVR_pending.txt") end end)
 local src
 local okR, r = pcall(function() return readfile("NoVR_self.lua") end)
@@ -44454,9 +44456,14 @@ if not src then
     local okH, h = pcall(function() return game:HttpGet("]=] .. UPDATE_URL .. [=[") end)
     if okH and type(h) == "string" and #h > 1000 then src = h end
 end
-if not src then warn("[VR Hands No-VR] could not find the script after the rejoin (run it again)") return end
+if not src then lg("no saved copy and no download") warn("[VR Hands No-VR] could not find the script after the rejoin (run it again)") return end
+lg("script text found (" .. #src .. " characters)")
 local fn, e = (loadstring or load)("local NOVR_SELF = " .. string.format("%q", src) .. "\n" .. src)
-if fn then fn() else warn("[VR Hands No-VR] " .. tostring(e)) end
+if fn then
+    lg("compiled, starting")
+    local okX, errX = xpcall(fn, function(m) return tostring(m) .. "\n" .. debug.traceback() end)
+    if not okX then lg("ERROR: " .. tostring(errX)) warn("[VR Hands No-VR] " .. tostring(errX)) end
+else lg("did not compile: " .. tostring(e)) warn("[VR Hands No-VR] " .. tostring(e)) end
 ]=]
 -- the same, for an autoexec folder: it does nothing unless a rejoin is pending (so it never touches other games)
 local AUTO_STUB = [=[
@@ -44494,6 +44501,7 @@ if C.queue and not rejoinBad and not postRejoin then
     local env2 = (getgenv and getgenv()) or _G
     pcall(function() if env2.writefile then env2.writefile("NoVR_pending.txt", tostring(os.time()) .. "|" .. tostring(game.JobId)) end end)
     local stub = selfOk and OUTER_STUB or wrapSelf(hrs)
+    pcall(function() if env2.writefile then env2.writefile("NoVR_rejoin_log.txt", os.date("%X") .. "  before rejoin: executor=" .. tostring(C.name) .. " savedCopy=" .. tostring(selfOk) .. " queue=" .. tostring(C.queue ~= nil) .. "\n") end end)
     C.queue(stub)
     if selfOk then   -- executors with an autoexec folder (Potassium, Wave, Delta ...): a copy that only acts while a rejoin is pending
         for _, path in ipairs({ "../autoexec/NoVR_AutoStart.lua", "../autoexecute/NoVR_AutoStart.lua", "../Autoexec/NoVR_AutoStart.lua", "autoexec/NoVR_AutoStart.lua" }) do
