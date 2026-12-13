@@ -44,6 +44,8 @@ do
     end
 end
 C.isDelta = string.find(string.lower(C.name), "delta", 1, true) ~= nil
+-- Potassium does not bring a queued script back after a rejoin, so it never rejoins: the script starts right where you are (it asks the game for the VR rig itself)
+C.isPotassium = string.find(string.lower(C.name), "potassium", 1, true) ~= nil
 -- Arceus X / Arceus X NEO (Android only): its function set is smaller and some calls (full memory scans, generated sound/picture files,
 -- the teleport + queue_on_teleport rejoin) have taken the whole Roblox app down, so it gets the careful profile (see CRASH GUARD).
 C.isArceus = string.find(string.lower(C.name), "arceus", 1, true) ~= nil
@@ -81,7 +83,7 @@ local UPDATE_URL = "https://raw.githubusercontent.com/ChadTRADEMARK/vrhands-PCVR
 --   2.0.4 -> 2.0.5 ... 2.0.12 -> 2.1.0 ... 2.1.12 -> 2.2.0 ... 2.12.12 -> 3.0.0
 -- Your Discord/status feed ("version" in status.json) should use the same pattern, and the script
 -- compares versions as NUMBERS (so 2.0.12 is newer than 2.0.4, and 2.1.0 is newer than 2.0.12).
-local SCRIPT_VERSION = "2.2.6"
+local SCRIPT_VERSION = "2.2.7"
 -- Optional: RAW link to a small JSON file YOU host. It feeds the Banwave / Key system / Script rows.
 -- Leave "" to skip. Example file:
 --   { "banwave": "clear", "banwave_note": "No wave reported",
@@ -6287,6 +6289,20 @@ task.spawn(function()
         [Enum.Material.Rock] = "rock", [Enum.Material.Slate] = "rock", [Enum.Material.Basalt] = "rock", [Enum.Material.Limestone] = "rock", [Enum.Material.Granite] = "rock",
         [Enum.Material.Concrete] = "paving", [Enum.Material.Pavement] = "paving", [Enum.Material.Asphalt] = "paving", [Enum.Material.Brick] = "paving",
         [Enum.Material.Cobblestone] = "rock", [Enum.Material.WoodPlanks] = "wood", [Enum.Material.Wood] = "wood" }
+    function S.rlGH.plain(x, z)
+        local h = 0.05 * S.rlW(x, z, 1.1, 21) + 0.02 * S.rlW(x, z, 0.3, 22)
+        return h, 0.92 + 0.16 * S.rlW(x, z, 0.7, 23), 0.95 + 0.1 * S.rlW(x, z, 2, 24)
+    end
+    -- any solid surface becomes real geometry (no hole where the original ground would show through); only water and air are left alone
+    function S.rlGKind(mat)
+        local k = S.rlGroundKind[mat]
+        if k then return k end
+        if mat == Enum.Material.Water or mat == Enum.Material.Air then return nil end
+        if mat == Enum.Material.Ice then return "ice" end
+        if mat == Enum.Material.Salt then return "sand" end
+        if mat == Enum.Material.Pebble then return "rock" end
+        return "plain"
+    end
     S.rlWallKind = { [Enum.Material.Brick] = "brick", [Enum.Material.WoodPlanks] = "wood", [Enum.Material.Wood] = "wood", [Enum.Material.Concrete] = "stone",
         [Enum.Material.Slate] = "stone", [Enum.Material.Sandstone] = "stone", [Enum.Material.Granite] = "stone", [Enum.Material.Cobblestone] = "stone",
         [Enum.Material.Limestone] = "stone", [Enum.Material.Metal] = "metal", [Enum.Material.CorrodedMetal] = "metal", [Enum.Material.DiamondPlate] = "metal" }
@@ -6322,6 +6338,176 @@ task.spawn(function()
         local s = math.sin(U * math.pi * 2 / 0.625) * 0.5 + 0.5
         return 0.07 * s, 0.7 + 0.45 * s, 1
     end
+    -- ===== REFERENCE-MATCHED MATERIALS (fine, crisp relief built from the pictures; each kind works on ground tops (x,z) and on faces (U,V)) =====
+    do
+        local W, Wf, Cell = S.rlW, S.rlWf, S.rlCell
+        local K = {}
+        -- frozen lake: dark blue cracked plates with bright crack lines and a glassy sheen
+        function K.ice(x, z)
+            local c1, c2 = Cell(x / 1.1, z / 1.1)
+            local e = (c2 - c1) * 1.1
+            local crack = e < 0.07
+            local fine = Cell(x * 2.3 + 5, z * 2.3 + 9)
+            local fc = (fine < 0.05) and 1 or 0
+            if crack then return -0.05, 1.35, 1 end
+            return 0.07 * math.clamp(e / 0.4, 0, 1) + 0.01 * W(x, z, 5, 31), 0.62 + 0.3 * W(x, z, 0.8, 32) + 0.25 * fc + 0.12 * W(x, z, 6, 33), 0.88
+        end
+        -- soft snow: smooth drifts with tiny ripples and a few sparkles
+        function K.snow(x, z)
+            local h = 0.2 * Wf(x, z, 0.32, 3, 6) + 0.025 * W(x, z, 2.4, 7)
+            local sp = (W(x, z, 17, 8) > 0.93) and 0.12 or 0
+            return h, 0.9 + 0.35 * h + sp, 1
+        end
+        -- cracked brown dirt: dry plates split by dark cracks, small pebbles
+        function K.soil(x, z)
+            local c1, c2 = Cell(x / 0.8, z / 0.8)
+            local e = (c2 - c1) * 0.8
+            local pc = Cell(x * 4 + 3, z * 4 + 7)
+            local peb = math.clamp(1 - pc / 0.32, 0, 1)
+            if e < 0.05 then return -0.04, 0.38, 1 end
+            return 0.1 * math.clamp(e / 0.25, 0, 1) + 0.05 * peb + 0.02 * W(x, z, 7, 34), 0.6 + 0.4 * W(x, z, 1.3, 35) + 0.3 * peb, 0.85 + 0.3 * W(x, z, 0.5, 36)
+        end
+        -- layered rock: horizontal strata with cracks and chipped ledges
+        function K.rock(x, z)
+            local w = x * 0.35 + z
+            local s = (w * 2.6 + 1.4 * W(x, z, 0.5, 37)) % 1
+            local c1, c2 = Cell(x / 0.9 + 3, z / 0.9)
+            local ck = (c2 - c1) < 0.06
+            if ck then return -0.04, 0.35, 1 end
+            return 0.14 * s + 0.05 * W(x, z, 4, 38), 0.55 + 0.45 * s + 0.2 * W(x, z, 3, 39), 0.85 + 0.3 * W(x, z, 0.7, 40)
+        end
+        -- beige rubble wall: rounded stones of many sizes with dark gaps
+        function K.rubble(x, z)
+            local c1, c2 = Cell(x / 0.55, z / 0.55)
+            local d = math.clamp((c2 - c1) * 1.8, 0, 1)
+            local t = W(math.floor(x * 1.8) * 1.3, math.floor(z * 1.8) * 2.1, 1, 41)
+            if d < 0.1 then return 0, 0.3, 1 end
+            return 0.17 * d ^ 0.6 + 0.03 * W(x, z, 6, 42), 0.55 + 0.5 * d + 0.12 * t, 0.8 + 0.4 * t
+        end
+        -- rough gray brick wall (Sky castle): uneven bricks, grainy, dirty joints
+        function K.graybrick(U, V)
+            local course = math.floor(V / 0.45)
+            local off = (course % 2) * 0.55
+            local bx, by = (U + off) % 1.1, V % 0.45
+            local e = math.min(bx, by)
+            local g = W(U, V, 9, 43) * 0.5 + W(U, V, 23, 44) * 0.5
+            if e < 0.07 then return -0.01, 0.35 + 0.15 * g, 1 end
+            local t = W(math.floor((U + off) / 1.1) * 2.1, course * 3.3, 1, 45)
+            return 0.1 * math.clamp((e - 0.07) / 0.1, 0, 1) + 0.04 * g, 0.55 + 0.5 * g + 0.15 * t, 0.85 + 0.25 * t
+        end
+        -- dark wood grain: planks with long fibre lines, knots, dark seams
+        function K.woodgrain(U, V)
+            local pw = 0.8
+            local pl = math.floor(V / pw)
+            local by = V % pw
+            if by < 0.04 then return -0.02, 0.3, 1 end
+            local warp = Wf(U * 0.25, V * 1.5, 1, 2, 46 + pl)
+            local fib = math.sin((V + warp * 0.5 + W(U, V, 0.4, 47) * 0.4) * 46) * 0.5 + 0.5
+            local t = W(pl * 3.3, 0.5, 1, 48)
+            return 0.025 * fib + 0.01 * W(U, V, 12, 49), 0.6 + 0.4 * fib + 0.1 * W(U * 3, V, 1, 50), 0.8 + 0.4 * t
+        end
+        -- twisted rope: diagonal strands with deep grooves
+        function K.rope(U, V)
+            local s = math.sin((U * 0.9 + V * 5.5) * 6.0) * 0.5 + 0.5
+            local f = W(U, V, 25, 51)
+            return 0.1 * s ^ 0.7, 0.45 + 0.7 * s + 0.1 * f, 0.9 + 0.2 * W(U, V, 2, 52)
+        end
+        -- glossy yellow plastic: nearly smooth, soft light wobble, a few hairline scratches
+        function K.gplastic(U, V)
+            local sc = math.abs(math.noise(U * 1.7 + V * 11, V * 2.1 - U * 9)) < 0.012
+            return 0.004 * W(U, V, 3, 53), 1.0 + 0.1 * W(U, V, 0.6, 54) + (sc and 0.15 or 0), 1
+        end
+        -- red scratched plastic: smooth with plenty of fine scratch lines and scuffs
+        function K.scratch(U, V)
+            local n1 = math.abs(math.noise(U * 1.3 + V * 13, V * 1.7 - U * 11)) < 0.02
+            local n2 = math.abs(math.noise(U * 9 - V * 3, V * 7 + U * 2)) < 0.015
+            local sc = (n1 or n2)
+            return 0.006 * W(U, V, 6, 55) - (sc and 0.008 or 0), 0.85 + 0.2 * W(U, V, 1.2, 56) + (sc and 0.3 or 0), 1
+        end
+        -- maroon ribbed carpet: parallel soft ribs with a fine pile
+        function K.carpet(U, V)
+            local s = math.sin(V * math.pi * 2 / 0.14) * 0.5 + 0.5
+            local f = W(U, V, 30, 57)
+            return 0.05 * s + 0.012 * f, 0.55 + 0.5 * s + 0.15 * f, 0.9 + 0.2 * W(U, V, 1.5, 58)
+        end
+        -- speaker cloth: dark grey woven fabric, a fine crosshatch
+        function K.fabric(U, V)
+            local a = math.sin(U * math.pi * 2 / 0.08) * 0.5 + 0.5
+            local b = math.sin(V * math.pi * 2 / 0.08) * 0.5 + 0.5
+            local f = W(U, V, 40, 59)
+            return 0.025 * (a * b) + 0.008 * f, 0.6 + 0.45 * (a * 0.5 + b * 0.5) + 0.15 * f, 0.9 + 0.2 * W(U, V, 2, 60)
+        end
+        -- real net: woven cords with dark open squares between them
+        function K.net(U, V)
+            local T = 0.22
+            local ex, ey = math.abs((U % T) - T / 2), math.abs((V % T) - T / 2)
+            local d = math.min(T / 2 - ex, T / 2 - ey)   -- distance to the nearest cord centre line
+            if d > 0.045 then return -0.01, 0.12, 1 end
+            local over = (math.floor(U / T) + math.floor(V / T)) % 2 == 0
+            return 0.045 * (1 - d / 0.045) + (over and 0.012 or 0), 0.65 + 0.35 * (1 - d / 0.045), 1
+        end
+        -- rough black rubber / asphalt: tiny hard grains
+        function K.rubber(x, z)
+            local c = Cell(x * 7 + 1, z * 7 + 2)
+            local grain = math.clamp(1 - c / 0.55, 0, 1)
+            return 0.035 * grain + 0.01 * W(x, z, 9, 61), 0.5 + 0.55 * grain + 0.2 * W(x, z, 2.5, 62), 0.9 + 0.2 * W(x, z, 0.6, 63)
+        end
+        for k, fn in pairs(K) do
+            S.rlGH[k] = fn
+            S.rlWH[k] = fn
+        end
+        S.rlWH.wood = K.woodgrain   -- every wood wall
+        S.rlGH.wood = K.woodgrain
+        S.rlWH.stone = K.rubble
+        S.rlRefCol = {   -- the colour each reference leans towards: { colour, how much of it replaces the part's own colour }
+            ice = { Color3.fromRGB(38, 78, 140), 0.55 }, snow = { Color3.fromRGB(240, 244, 252), 0.45 }, soil = { Color3.fromRGB(104, 72, 46), 0.5 },
+            rubble = { Color3.fromRGB(196, 176, 142), 0.55 }, graybrick = { Color3.fromRGB(118, 118, 122), 0.6 }, woodgrain = { Color3.fromRGB(72, 46, 30), 0.45 },
+            rope = { Color3.fromRGB(170, 142, 98), 0.55 }, gplastic = { Color3.fromRGB(255, 208, 24), 0.55 }, scratch = { Color3.fromRGB(176, 24, 28), 0.55 },
+            carpet = { Color3.fromRGB(112, 24, 36), 0.6 }, fabric = { Color3.fromRGB(68, 70, 74), 0.7 }, net = { Color3.fromRGB(22, 22, 26), 0.85 },
+            rubber = { Color3.fromRGB(34, 34, 38), 0.7 },
+        }
+        S.rlGroundKind[Enum.Material.Mud] = "soil"
+        S.rlGroundKind[Enum.Material.Ground] = "soil"
+        S.rlGroundKind[Enum.Material.Ice] = "ice"
+        S.rlGroundKind[Enum.Material.Glacier] = "ice"
+        S.rlGroundKind[Enum.Material.Asphalt] = "rubber"
+        S.rlGroundKind[Enum.Material.Wood] = "woodgrain"
+        S.rlGroundKind[Enum.Material.WoodPlanks] = "woodgrain"
+        S.rlGroundKind[Enum.Material.Fabric] = "carpet"
+        S.rlWallKind[Enum.Material.Wood] = "woodgrain"
+        S.rlWallKind[Enum.Material.WoodPlanks] = "woodgrain"
+        S.rlWallKind[Enum.Material.Fabric] = "carpet"
+        S.rlWallKind[Enum.Material.Asphalt] = "rubber"
+        S.rlWallKind[Enum.Material.Ice] = "ice"
+        S.rlWallKind[Enum.Material.Cobblestone] = "rubble"
+        -- pick a reference kind for a part from its name (and its parents' names), material and colour
+        function S.rlRefKind(p)
+            local full = p.Name:lower()
+            local a, up = p.Parent, 0
+            while a and a ~= workspace and up < 3 do
+                full = full .. " " .. a.Name:lower()
+                a = a.Parent
+                up = up + 1
+            end
+            local mt = p.Material
+            if mt == Enum.Material.Ice or full:find("ice") or full:find("frozen") then return "ice" end
+            if full:find("rope") then return "rope" end
+            if full:find("%f[%a]net%f[%A]") then return "net" end
+            if full:find("speaker") then return "fabric" end
+            local h, s, v = p.Color:ToHSV()
+            local red = (h < 0.03 or h > 0.96) and s > 0.45 and v > 0.25
+            if full:find("chair") and red then return "carpet" end
+            if full:find("tower") then return "rubble" end
+            if full:find("castle") then return "graybrick" end
+            if full:find("race") or full:find("track") or full:find("ramp") then return "rubber" end
+            if full:find("island") then return "rock" end
+            if full:find("dirt") or full:find("mud") or full:find("soil") then return "soil" end
+            local plastic = mt == Enum.Material.Plastic or mt == Enum.Material.SmoothPlastic or mt == Enum.Material.Neon
+            if plastic and s > 0.6 and v > 0.7 and h > 0.11 and h < 0.19 then return "gplastic" end
+            if plastic and red and s > 0.6 then return "scratch" end
+            return nil
+        end
+    end
     function S.rlGeoFolder()
         local F = S.rl.geoF
         if not (F and F.Parent) then
@@ -6336,7 +6522,7 @@ task.spawn(function()
     function S.rlGround(rp, x, z, y0)
         for _ = 1, 4 do
             local r = workspace:Raycast(Vector3.new(x, y0, z), Vector3.new(0, -400, 0), rp)
-            if not r then return nil end
+            if not r then break end
             local inst = r.Instance
             if inst:IsA("Terrain") then
                 local col = Color3.fromRGB(110, 110, 110)
@@ -6350,12 +6536,19 @@ task.spawn(function()
             list[#list + 1] = inst
             rp.FilterDescendantsInstances = list
         end
+        -- ground higher than the start height (a hill above the camera): terrain only, so roofs are never taken for ground
+        local r2 = workspace:Raycast(Vector3.new(x, y0 + 140, z), Vector3.new(0, -700, 0), rp)
+        if r2 and r2.Instance:IsA("Terrain") and r2.Material ~= Enum.Material.Water then
+            local col = Color3.fromRGB(110, 110, 110)
+            pcall(function() col = r2.Instance:GetMaterialColor(r2.Material) end)
+            return r2.Position.Y, r2.Material, col
+        end
         return nil
     end
     -- yields only after ~14 ms of work, so building runs as fast as the frame rate allows
     function S.rlYield()
         local t = os.clock()
-        local B = ((S.rl.dtA or 0.016) > 0.028) and 0.002 or 0.005   -- backs off when the frame rate is already low
+        local B = ((S.rl.dtA or 0.016) > 0.028) and 0.002 or 0.004   -- (small slices so frames never drop; the backlog just takes a little longer)   -- backs off when the frame rate is already low
         if t - (S.rl.ys or 0) > B then task.wait(); S.rl.ys = os.clock() end
     end
     function S.rlMeshPart(em, cf)
@@ -6551,6 +6744,8 @@ task.spawn(function()
     for _, k in ipairs({ "grass", "snow", "sand", "soil", "rock", "paving" }) do S.rlWH[k] = function(U, V) return S.rlGH[k](U, V) end end
     -- which relief a block part gets: its material, else its colour
     function S.rlKindFor(p)
+        local rk = S.rlRefKind(p)
+        if rk then return rk end
         local k = S.rlWallKind[p.Material]
         if k then return k end
         local g = S.rlGroundKind[p.Material]
@@ -6624,42 +6819,99 @@ task.spawn(function()
         return tris
     end
     -- a small lumpy stone (rounded, uneven, darker at the bottom); both windings so it shows whichever way Roblox culls
+    -- ===== REALISTIC ROCKS + TREES (reference: big mossy boulders with cracks and lichen; forest trees with root flare, deep bark and branches) =====
+    -- generic helpers: a grid of rings x sides becomes smooth vertices with computed normals and vertex colours
+    function S.rlGridMesh(V, T, nR, nS, posFn, colFn, outFn)
+        local base = #V
+        local P = {}
+        for k = 0, nR do for j = 0, nS - 1 do P[k * nS + j + 1] = posFn(k, j) end end
+        local function at(k, j) k = math.clamp(k, 0, nR); j = j % nS; return P[k * nS + j + 1] end
+        for k = 0, nR do
+            for j = 0, nS - 1 do
+                local pos = at(k, j)
+                local n = (at(k, j + 1) - at(k, j - 1)):Cross(at(k + 1, j) - at(k - 1, j))
+                if n.Magnitude < 1e-5 then n = Vector3.new(0, 1, 0) else n = n.Unit end
+                if n:Dot(outFn(k, j, pos)) < 0 then n = -n end
+                V[#V + 1] = { p = pos, n = n, c = colFn(k, j, pos, n) }
+            end
+        end
+        for k = 0, nR - 1 do
+            for j = 0, nS - 1 do
+                local a = base + k * nS + j + 1
+                local b = base + k * nS + (j + 1) % nS + 1
+                local c = base + (k + 1) * nS + j + 1
+                local d = base + (k + 1) * nS + (j + 1) % nS + 1
+                T[#T + 1] = { a, c, b }
+                T[#T + 1] = { b, c, d }
+            end
+        end
+    end
+    function S.rlEmitMesh(em, V, T, off)
+        local ids = {}
+        for i, v in ipairs(V) do ids[i] = { em:AddVertex(v.p + off), em:AddNormal(v.n), em:AddColor(v.c, 1) } end
+        for _, t in ipairs(T) do
+            for _, o in ipairs({ { t[1], t[2], t[3] }, { t[3], t[2], t[1] } }) do
+                local a, b, c = ids[o[1]], ids[o[2]], ids[o[3]]
+                local f = em:AddTriangle(a[1], b[1], c[1])
+                em:SetFaceNormals(f, { a[2], b[2], c[2] })
+                em:SetFaceColors(f, { a[3], b[3], c[3] })
+            end
+        end
+    end
+    function S.rlBounds(V)
+        local mn, mx = Vector3.new(1e9, 1e9, 1e9), Vector3.new(-1e9, -1e9, -1e9)
+        for _, v in ipairs(V) do mn = mn:Min(v.p); mx = mx:Max(v.p) end
+        return (mn + mx) / 2
+    end
+    -- a boulder: boxy-rounded silhouette, fractal bumps, cracks, flat bottom; moss on top, lichen spots, dirt at the foot, snow cap and wet darkening
+    function S.rlBoulderMesh(V, T, sx, sy, sz, seed, col, LON, LAT, o)
+        o = o or {}
+        local moss, snow, wet, botF = o.moss or 0.3, o.snow or 0, o.wet or 0, o.bot or 1
+        local s1 = seed * 0.173 + 0.31
+        local aux = {}
+        local ymin = -sy * 0.5 * botF
+        local function fb(x, y, z)
+            return math.noise(x * 1.3 + s1, y * 1.3, z * 1.3 + s1 * 0.5) * 0.55 + math.noise(x * 2.9 - s1, y * 2.9, z * 2.9) * 0.3 + math.noise(x * 6.3, y * 6.3 + s1, z * 6.3) * 0.15
+        end
+        S.rlGridMesh(V, T, LAT, LON, function(k, j)
+            local phi = k / LAT * math.pi
+            local th = j / LON * math.pi * 2
+            local dx, dy, dz = math.sin(phi) * math.cos(th), math.cos(phi), math.sin(phi) * math.sin(th)
+            local f = fb(dx, dy, dz)
+            local n2 = math.noise(dx * 2.4 + s1 * 1.7, dy * 2.4, dz * 2.4)
+            local crack = (1 - math.min(math.abs(n2) * 3.2, 1)) ^ 5
+            local sup = (dx ^ 4 + dy ^ 4 + dz ^ 4) ^ 0.25
+            local r = (1 + 0.2 * f - 0.07 * crack) * (1 + 0.55 * (1 / sup - 1))
+            aux[k * LON + j + 1] = { dir = Vector3.new(dx, dy, dz), crack = crack }
+            return Vector3.new(dx * sx * 0.5 * r, math.max(dy * sy * 0.5 * r, ymin), dz * sz * 0.5 * r)
+        end, function(k, j, pos, n)
+            local a = aux[k * LON + j + 1]
+            local d = a.dir
+            local shade = 0.6 + 0.42 * math.clamp(n.Y * 0.5 + 0.5, 0, 1)
+            local v = 0.9 + 0.2 * math.noise(d.X * 4 + s1, d.Y * 4, d.Z * 4)
+            local c = Color3.new(col.R * v * shade, col.G * v * shade, col.B * v * shade)
+            c = c:Lerp(Color3.new(c.R * 0.4, c.G * 0.4, c.B * 0.4), a.crack * 0.7)
+            local top = math.clamp((n.Y - 0.3) * 2, 0, 1)
+            -- dark rain streaks down the sides
+            local streak = math.clamp(math.noise(d.X * 7 + s1, d.Z * 7, 0.5) * 1.6, 0, 1) * (1 - top)
+            c = c:Lerp(Color3.new(c.R * 0.55, c.G * 0.55, c.B * 0.55), streak * 0.5)
+            local mm = math.clamp(0.45 + fb(d.X * 2, d.Y * 2, d.Z * 2) * 1.8, 0, 1) * top * moss
+            c = c:Lerp(Color3.fromRGB(62, 90, 36):Lerp(Color3.fromRGB(104, 128, 54), math.clamp(0.5 + math.noise(d.X * 9, d.Y * 9, d.Z * 9 + s1), 0, 1)), mm * 0.85)
+            local li = math.noise(d.X * 13 + s1, d.Y * 13, d.Z * 13 + s1)
+            if li > 0.36 then c = c:Lerp(Color3.fromRGB(168, 174, 142), math.clamp((li - 0.36) * 4, 0, 0.55) * (0.4 + 0.6 * top)) end
+            if pos.Y < ymin + sy * 0.18 then c = c:Lerp(Color3.fromRGB(58, 46, 34), 0.55) end
+            if snow > 0.05 then c = c:Lerp(Color3.fromRGB(240, 244, 250), math.clamp(top * snow * 1.1, 0, 0.92)) end
+            if wet > 0.05 then c = Color3.new(c.R * (1 - 0.28 * wet), c.G * (1 - 0.28 * wet), c.B * (1 - 0.25 * wet)) end
+            return c
+        end, function(k, j) return aux[k * LON + j + 1].dir end)
+    end
+    -- loose stones that the ground patches scatter
     function S.rlAddRock(em, cx, cy, cz, rx, ry, rz, seed, col)
-        local LON, LAT = 9, 4
-        local rings = {}
-        local function nz(th, y) return 1 + 0.3 * math.noise(seed + math.cos(th) * 1.4, seed * 0.7 + y * 1.9 + math.sin(th) * 1.4) end
-        local ctr = Vector3.new(cx, cy, cz)
-        local function vtx(pos, shade)
-            local nrm = (pos - ctr + Vector3.new(0, ry * 0.15, 0)).Unit
-            local k = shade
-            return { em:AddVertex(pos), em:AddNormal(nrm), em:AddColor(Color3.new(math.clamp(col.R * k, 0, 1), math.clamp(col.G * k, 0, 1), math.clamp(col.B * k, 0, 1)), 1) }
-        end
-        local top = vtx(Vector3.new(cx, cy + ry * 1.05, cz), 1.1)
-        for a = 1, LAT do
-            local phi = (a / LAT) * math.pi / 2
-            local ring = {}
-            for l = 0, LON - 1 do
-                local th = l / LON * math.pi * 2
-                local n = nz(th, math.cos(phi))
-                ring[l] = vtx(Vector3.new(cx + math.sin(phi) * math.cos(th) * rx * n, cy + math.cos(phi) * ry * n - ry * 0.15, cz + math.sin(phi) * math.sin(th) * rz * n), 0.55 + 0.55 * math.cos(phi))
-            end
-            rings[a] = ring
-        end
-        local function tri(p, q, r)
-            for _, o in ipairs({ { p, q, r }, { r, q, p } }) do
-                local f = em:AddTriangle(o[1][1], o[2][1], o[3][1])
-                em:SetFaceNormals(f, { o[1][2], o[2][2], o[3][2] })
-                em:SetFaceColors(f, { o[1][3], o[2][3], o[3][3] })
-            end
-        end
-        for l = 0, LON - 1 do tri(top, rings[1][l], rings[1][(l + 1) % LON]) end
-        for a = 1, LAT - 1 do
-            for l = 0, LON - 1 do
-                local l2 = (l + 1) % LON
-                tri(rings[a][l], rings[a + 1][l], rings[a][l2])
-                tri(rings[a][l2], rings[a + 1][l], rings[a + 1][l2])
-            end
-        end
+        local V, T = {}, {}
+        local lt = col:Lerp(Color3.fromRGB(120, 122, 114), 0.3)
+        lt = Color3.new(math.clamp(lt.R * 1.25, 0, 1), math.clamp(lt.G * 1.25, 0, 1), math.clamp(lt.B * 1.25, 0, 1))
+        S.rlBoulderMesh(V, T, rx * 1.6, ry * 1.6, rz * 1.6, seed, lt, 12, 7, { moss = 0.35, bot = 0.15 })
+        S.rlEmitMesh(em, V, T, Vector3.new(cx, cy, cz))
     end
 
     -- one flat quad of pixels with skirts: cells[j * nA + i + 1] = { h = height (studs), base = resting level, col = Color3 } or false
@@ -6759,35 +7011,38 @@ task.spawn(function()
         for _, pl in ipairs(game:GetService("Players"):GetPlayers()) do if pl.Character then ex[#ex + 1] = pl.Character end end
         rp.FilterDescendantsInstances = ex
         local oy = y0
+        local RB = (PX > 0.3) and 1 or 2
+        local M = n + 2 + 2 * RB
+        local m = n + 2
+        -- the surface floats a little above the real ground (more when far away) so the two never fight in the depth buffer
+        local lift = (PX <= 0.26) and 0.08 or math.min(0.08 + (PX - 0.26) * 0.3, 0.35)
+        local function IDX(i, j) return (j + RB + 1) * M + (i + RB + 1) + 1 end
         local cells, info = {}, {}
-        for j = 0, n - 1 do
-            for i = 0, n - 1 do
+        for j = -1 - RB, n + RB do
+            for i = -1 - RB, n + RB do
                 local x, z = ox + (i + 0.5) * PX, oz + (j + 0.5) * PX
                 local gy, mat, col = S.rlGround(rp, x, z, y0)
-                local kind = mat and S.rlGroundKind[mat]
-                if gy and kind then info[j * n + i + 1] = { kind = kind, y = gy, col = col, x = x, z = z } end
+                local kind = mat and S.rlGKind(mat)
+                if gy and kind then info[IDX(i, j)] = { kind = kind, y = gy, col = col, x = x, z = z } end
             end
             S.rlYield()
             if not S.rl.on then return end
         end
         -- where two materials touch, heights, shading and colour are mixed over a few pixels (grass fades into dirt, paving into sand ...)
-        local RB = (PX > 0.3) and 1 or 2
-        for j = 0, n - 1 do
-            for i = 0, n - 1 do
-                local a = info[j * n + i + 1]
+        for j = -1, n do
+            for i = -1, n do
+                local a = info[IDX(i, j)]
+                local ci = (j + 1) * m + (i + 1) + 1
                 if a then
                     local kinds, cnt = {}, 0
                     local cr, cg, cb = 0, 0, 0
                     for dj = -RB, RB do
                         for di = -RB, RB do
-                            local ii, jj = i + di, j + dj
-                            if ii >= 0 and jj >= 0 and ii < n and jj < n then
-                                local nb = info[jj * n + ii + 1]
-                                if nb then
-                                    cnt = cnt + 1
-                                    kinds[nb.kind] = (kinds[nb.kind] or 0) + 1
-                                    cr, cg, cb = cr + nb.col.R, cg + nb.col.G, cb + nb.col.B
-                                end
+                            local nb = info[IDX(i + di, j + dj)]
+                            if nb then
+                                cnt = cnt + 1
+                                kinds[nb.kind] = (kinds[nb.kind] or 0) + 1
+                                cr, cg, cb = cr + nb.col.R, cg + nb.col.G, cb + nb.col.B
                             end
                         end
                     end
@@ -6801,15 +7056,18 @@ task.spawn(function()
                     end
                     local col = a.col
                     if mixed then col = a.col:Lerp(Color3.new(cr / cnt, cg / cnt, cb / cnt), 0.65) end
+                    local rc = S.rlRefCol[a.kind]
+                    if rc then col = col:Lerp(rc[1], rc[2]) end
                     a.h = h
                     a.gf = (kinds.grass or 0) / cnt
                     a.col = col
-                    h = h * 1.5 * 3; if S.rl.blocky then h = math.floor(h / 0.0625) * 0.0625 end   -- (blocky look steps in 1/16 stud)
+                    h = h * 1.5; if S.rl.blocky then h = math.floor(h / 0.0625) * 0.0625 end   -- (blocky look steps in 1/16 stud)
                     local big = 0.86 + 0.28 * (math.noise(a.x * 0.045, a.z * 0.045) + 0.5)   -- slow patchy variation, like real ground
                     local k = math.clamp(sh * tn * big * rlJit(i + ix * n, j + iz * n, 3), 0, 1.4)
-                    cells[j * n + i + 1] = { h = a.y + 0.03 + h - oy, base = a.y + 0.03 - oy, col = Color3.new(math.clamp(col.R * k, 0, 1), math.clamp(col.G * k, 0, 1), math.clamp(col.B * k, 0, 1)) }
+                    local edge = (i < 0 or j < 0 or i >= n or j >= n) and 0.012 or 0   -- the overlap rim sits a hair lower, so the neighbouring patch's own pixels win
+                    cells[ci] = { h = a.y + lift + h - oy - edge, base = a.y - 0.02 - oy, col = Color3.new(math.clamp(col.R * k, 0, 1), math.clamp(col.G * k, 0, 1), math.clamp(col.B * k, 0, 1)) }
                 else
-                    cells[j * n + i + 1] = false
+                    cells[ci] = false
                 end
             end
             S.rlYield()
@@ -6818,7 +7076,7 @@ task.spawn(function()
         local AS = game:GetService("AssetService")
         local ok, em = pcall(function() return AS:CreateEditableMesh() end)
         if not ok or not em then S.rl.geoFail = "EditableMesh is not available here" return end
-        local tris = S.rlPixelMesh(em, n, n, PX, 0, 0, cells, Vector3.new(1, 0, 0), Vector3.new(0, 0, 1), Vector3.new(0, 1, 0), true)
+        local tris = S.rlPixelMesh(em, m, m, PX, -PX, -PX, cells, Vector3.new(1, 0, 0), Vector3.new(0, 0, 1), Vector3.new(0, 1, 0), true)
         local mp
         if tris > 0 and S.rl.on then mp = S.rlMeshPart(em, CFrame.new(ox, oy, oz)) end
         if not mp then pcall(function() em:Destroy() end) S.rl.geoPatches[ix .. "," .. iz] = { tris = 0 } return end
@@ -6834,10 +7092,10 @@ task.spawn(function()
                 local blades = 0
                 for j = 0, n - 1 do
                     for i = 0, n - 1 do
-                        local a = info[j * n + i + 1]
+                        local a = info[IDX(i, j)]
                         if a and a.kind == "grass" and blades < 6200 and rng:NextNumber() < 0.55 * (a.gf or 1) then
                             local bx, bz = ox + (i + rng:NextNumber()) * PX, oz + (j + rng:NextNumber()) * PX
-                            local by = a.y + 0.03 + a.h * 1.5 * 3
+                            local by = a.y + lift + a.h * 1.5
                             local hgt = 0.4 + rng:NextNumber() * 0.5
                             local ang = rng:NextNumber() * math.pi
                             local w = 0.05 + rng:NextNumber() * 0.04
@@ -6876,14 +7134,14 @@ task.spawn(function()
                 local made = 0
                 for t = 1, 700 do
                     local i, j = rng:NextInteger(0, n - 1), rng:NextInteger(0, n - 1)
-                    local a = info[j * n + i + 1]
+                    local a = info[IDX(i, j)]
                     if a and (a.kind == "rock" or a.kind == "soil" or a.kind == "sand") and made < 120 then
                         local chance = (a.kind == "rock") and 0.16 or (a.kind == "soil" and 0.05 or 0.03)
                         if rng:NextNumber() < chance then
                             local big = (a.kind == "rock") and (0.14 + rng:NextNumber() * 0.4) or (0.05 + rng:NextNumber() * 0.12)
                             local sh = 0.7 + rng:NextNumber() * 0.5
                             local c = Color3.new(math.clamp(a.col.R * sh * 0.95, 0, 1), math.clamp(a.col.G * sh * 0.92, 0, 1), math.clamp(a.col.B * sh * 0.9, 0, 1))
-                            S.rlAddRock(er, a.x - ox, a.y + 0.03 + a.h * 4.5 - oy, a.z - oz, big, big * (0.55 + rng:NextNumber() * 0.4), big * (0.8 + rng:NextNumber() * 0.4), rng:NextNumber() * 100, c)
+                            S.rlAddRock(er, a.x - ox, a.y + lift + a.h * 4.5 - oy, a.z - oz, big, big * (0.55 + rng:NextNumber() * 0.4), big * (0.8 + rng:NextNumber() * 0.4), rng:NextNumber() * 100, c)
                             made = made + 1
                         end
                     end
@@ -6902,7 +7160,7 @@ task.spawn(function()
         local n, u, v, Wd, Ht, half = S.rlFaceInfo(p, f)
         local U0, U1 = iu * PS, math.min(iu * PS + PS, Wd)
         local V0, V1 = iv * PS, math.min(iv * PS + PS, Ht)
-        if U1 - U0 < 0.4 or V1 - V0 < 0.4 then S.rl.geoPanels[key] = { tris = 0, part0 = p, px = 0 } return end
+        if U1 - U0 < 0.2 or V1 - V0 < 0.2 then S.rl.geoPanels[key] = { tris = 0, part0 = p, px = 0 } return end
         local kind = S.rlKindFor(p)
         do   -- covered by another part (stacked or touching walls)? then this face is hidden anyway: nothing to build
             local op = OverlapParams.new()
@@ -6925,6 +7183,8 @@ task.spawn(function()
         local fn = (top and S.rlGH[kind]) or S.rlWH[kind] or S.rlWH.stone
         local nA, nB = math.max(math.floor((U1 - U0) / PX + 0.5), 1), math.max(math.floor((V1 - V0) / PX + 0.5), 1)
         local col = p.Color
+        do local rc = S.rlRefCol[kind]; if rc then col = col:Lerp(rc[1], rc[2]) end end
+        local lf = 0.02 + math.max(PX - 0.0625, 0) * 0.12   -- far panels float a bit higher so they never flicker against the part underneath
         local cells = {}
         for j = 0, nB - 1 do
             for i = 0, nA - 1 do
@@ -6932,7 +7192,7 @@ task.spawn(function()
                 local h, sh, tint = fn(U, Vv)
                 local eg = math.min(U, Wd - U, Vv, Ht - Vv) / 0.35
                 eg = math.clamp(eg, 0, 1); eg = eg * eg * (3 - 2 * eg)   -- relief fades to flat at the face's edges
-                h = h * 1.6 * 3 * eg; if S.rl.blocky then h = math.floor(h / 0.0625) * 0.0625 end   -- deep relief so it reads as 3D from the side
+                h = h * 2.0 * eg; if S.rl.blocky then h = math.floor(h / 0.0625) * 0.0625 end   -- deep relief so it reads as 3D from the side
                 local k = math.clamp(sh * (tint or 1) * rlJit(i + iu * 97, j + iv * 89, 5), 0, 1.4)
                 local cc = col
                 if not top then
@@ -6948,7 +7208,7 @@ task.spawn(function()
                 end
                 local hv = math.noise(U * 0.37 + 11, Vv * 0.61 + iv * 3.1 + 5)
                 cc = cc:Lerp(hv > 0 and Color3.fromRGB(255, 190, 120) or Color3.fromRGB(120, 150, 200), math.abs(hv) * 0.18)
-                cells[j * nA + i + 1] = { h = h + 0.02, base = 0.02, col = Color3.new(math.clamp(cc.R * k, 0, 1), math.clamp(cc.G * k, 0, 1), math.clamp(cc.B * k, 0, 1)) }
+                cells[j * nA + i + 1] = { h = h + lf, base = lf, col = Color3.new(math.clamp(cc.R * k, 0, 1), math.clamp(cc.G * k, 0, 1), math.clamp(cc.B * k, 0, 1)) }
             end
             S.rlYield()
             if not S.rl.on or not p.Parent then return end
@@ -7005,6 +7265,183 @@ task.spawn(function()
         local named = nm:find("leaf") or nm:find("leaves") or nm:find("foliage") or nm:find("bush") or nm:find("tree") or nm:find("canopy") or nm:find("pine") or nm:find("hedge")
         if named and (p:IsA("MeshPart") or p:IsA("Part")) then return true end
         return p:IsA("Part") and p.Shape == Enum.PartType.Ball
+    end
+    -- map rocks (blocks / balls made of rock materials) become real boulders; the plain block is hidden on your screen only
+    local rlNotRock = { "floor", "wall", "platform", "bridge", "stair", "road", "path", "roof", "ceiling", "building", "house", "plate", "pad", "dome" }
+    function S.rlRockOK(p)
+        if not p:IsA("Part") or p.Transparency > 0.3 or rlIsCharacter(p) then return false end
+        if p.Shape ~= Enum.PartType.Block and p.Shape ~= Enum.PartType.Ball then return false end
+        local s = p.Size
+        local mn, mx = math.min(s.X, s.Y, s.Z), math.max(s.X, s.Y, s.Z)
+        if mn < 1.2 or mx > 70 or mx / mn > 5 then return false end
+        local nm = (p.Name .. " " .. (p.Parent and p.Parent.Name or "")):lower()
+        for _, w in ipairs(rlNotRock) do if nm:find(w, 1, true) then return false end end
+        return true
+    end
+    -- what the object stands on and what the weather does to it
+    function S.rlSurround(p, extra)
+        local o = { moss = 0.25, snow = 0, wet = 0 }
+        pcall(function()
+            local rp = RaycastParams.new()
+            rp.FilterType = Enum.RaycastFilterType.Exclude
+            rp.FilterDescendantsInstances = { p, lp.Character, S.rlGeoFolder() }
+            local hit = workspace:Raycast(p.Position, Vector3.new(0, -(p.Size.Magnitude / 2 + 14), 0), rp)
+            local m = hit and hit.Material
+            if m == Enum.Material.Grass or m == Enum.Material.LeafyGrass then o.moss = 0.85
+            elseif m == Enum.Material.Mud or m == Enum.Material.Ground then o.moss = 0.5
+            elseif m == Enum.Material.Sand or m == Enum.Material.Sandstone or m == Enum.Material.Salt then o.moss = 0.04
+            elseif m == Enum.Material.Snow or m == Enum.Material.Ice or m == Enum.Material.Glacier then o.moss = 0.05; o.snow = 0.8 end
+            if hit and (m == Enum.Material.Snow) then o.snow = 0.9 end
+            if S.sea and S.sea.cur and (tostring(S.sea.cur):lower():find("winter") or tostring(S.sea.cur):lower():find("christ")) then o.snow = math.max(o.snow, 0.85); o.moss = o.moss * 0.4 end
+            local w = S.wx
+            if w.on and w.cur then
+                o.wet = math.clamp((w.cur.rain or 0) * 1.2, 0, 1)
+                if (w.cur.snow or 0) > 0.3 then o.snow = math.max(o.snow, w.cur.snow) end
+            end
+        end)
+        return o
+    end
+    function S.rlBuildRock(p)
+        local R = S.rl
+        if (R.solids and R.solids[p]) or not p.Parent or not R.on then return end
+        R.solids = R.solids or {}
+        R.solids[p] = {}
+        local ok, em = pcall(function() return game:GetService("AssetService"):CreateEditableMesh() end)
+        if not ok or not em then R.solids[p] = nil; R.geoFail = "EditableMesh is not available here" return end
+        local sz = p.Size
+        local o = S.rlSurround(p)
+        local seed = (p.Position.X * 3.1 + p.Position.Z * 5.7 + p.Position.Y) % 1000
+        local col = p.Color:Lerp(Color3.fromRGB(104, 108, 100), 0.5)
+        local V, T = {}, {}
+        S.rlBoulderMesh(V, T, sz.X, sz.Y, sz.Z, seed, col, 22, 12, o)
+        S.rlYield()
+        local c0 = S.rlBounds(V)
+        S.rlEmitMesh(em, V, T, -c0)
+        local mp = S.rlMeshPart(em, p.CFrame * CFrame.new(c0))
+        if not mp then pcall(function() em:Destroy() end); R.solids[p] = nil return end
+        mp.Reflectance = (o.wet > 0.2 or o.snow > 0.3) and 0.07 or 0.01
+        R.solids[p] = { part = mp, em = em, tris = #T * 2 }
+        pcall(function() p.LocalTransparencyModifier = 1 end)
+    end
+    -- trunks: tall round-ish wood parts with foliage at the top (or named trunk / tree / log)
+    local rlNotTrunk = { "fence", "post", "pole", "bridge", "table", "chair", "ladder", "bench", "sign", "lamp", "beam", "rail" }
+    function S.rlIsTrunk(p)
+        if not p:IsA("Part") or p.Transparency > 0.3 or rlIsCharacter(p) then return false end
+        local s = p.Size
+        local L = math.max(s.X, s.Y, s.Z)
+        if L < 4 or L > 140 then return false end
+        local cf = p.CFrame
+        local ax = (s.Y >= s.X and s.Y >= s.Z) and cf.UpVector or ((s.X >= s.Z) and cf.RightVector or cf.LookVector)
+        local th = (s.X + s.Y + s.Z - L) / 2
+        if math.abs(ax.Y) < 0.8 or th < 0.6 or th > 12 or L / th < 2.2 then return false end
+        local h, sat, v = p.Color:ToHSV()
+        local wood = p.Material == Enum.Material.Wood or p.Material == Enum.Material.WoodPlanks or (h < 0.14 and sat > 0.2 and v < 0.65)
+        local nm = (p.Name .. " " .. (p.Parent and p.Parent.Name or "")):lower()
+        for _, w in ipairs(rlNotTrunk) do if nm:find(w, 1, true) then return false end end
+        local named = nm:find("trunk", 1, true) or nm:find("tree", 1, true) or nm:find("log", 1, true) or nm:find("bark", 1, true)
+        if not (wood or named) then return false end
+        if named then return true end
+        if ax.Y < 0 then ax = -ax end
+        local top = p.Position + ax * (L / 2)
+        local op = OverlapParams.new()
+        op.MaxParts = 40
+        for _, q in ipairs(workspace:GetPartBoundsInRadius(top, 16, op)) do
+            if q ~= p and S.rlIsFoliage(q) then return true end
+        end
+        return false
+    end
+    function S.rlBuildTrunk(p)
+        local R = S.rl
+        if (R.solids and R.solids[p]) or not p.Parent or not R.on then return end
+        R.solids = R.solids or {}
+        R.solids[p] = {}
+        local ok, em = pcall(function() return game:GetService("AssetService"):CreateEditableMesh() end)
+        if not ok or not em then R.solids[p] = nil; R.geoFail = "EditableMesh is not available here" return end
+        local s, cf = p.Size, p.CFrame
+        local L = math.max(s.X, s.Y, s.Z)
+        local ax = (s.Y >= s.X and s.Y >= s.Z) and cf.UpVector or ((s.X >= s.Z) and cf.RightVector or cf.LookVector)
+        if ax.Y < 0 then ax = -ax end
+        local rad = (s.X + s.Y + s.Z - L) / 4
+        local o = S.rlSurround(p)
+        local seed = (p.Position.X * 2.3 + p.Position.Z * 4.1) % 1000
+        local s1 = seed * 0.173 + 0.31
+        local rt = (math.abs(ax.Y) > 0.99) and (Vector3.new(1, 0, 0) - ax * ax.X).Unit or ax:Cross(Vector3.new(0, 1, 0)).Unit
+        local frame = CFrame.fromMatrix(p.Position - ax * (L / 2), rt, ax)
+        local bark = Color3.fromRGB(72, 54, 40):Lerp(p.Color, 0.3)
+        local wet = o.wet
+        local function barkColor(pos, n, t, groove, ang)
+            local v = 0.85 + 0.3 * math.noise(pos.X * 0.9 + s1, pos.Y * 0.35, pos.Z * 0.9)
+            v = v * (0.72 + 0.28 * math.min(1, t * 5))
+            local c = Color3.new(bark.R * v, bark.G * v, bark.B * v)
+            c = c:Lerp(Color3.new(0.1, 0.08, 0.06), math.clamp(groove, 0, 1) * 0.6)
+            local mn = math.noise(math.cos(ang) * 1.3 + s1, t * 2, math.sin(ang) * 1.3)
+            if mn > -0.05 and t < 0.6 then c = c:Lerp(Color3.fromRGB(68, 96, 40), math.clamp((mn + 0.05) * 3, 0, 0.75) * ((0.6 - t) / 0.6) * o.moss) end
+            local li = math.noise(math.cos(ang) * 6 + s1, t * 9, math.sin(ang) * 6)
+            if li > 0.4 then c = c:Lerp(Color3.fromRGB(150, 160, 128), math.clamp((li - 0.4) * 3, 0, 0.45)) end
+            if o.snow > 0.05 and n.Y > 0.3 then c = c:Lerp(Color3.fromRGB(240, 244, 250), o.snow * 0.8) end
+            if wet > 0.05 then c = Color3.new(c.R * (1 - 0.3 * wet), c.G * (1 - 0.3 * wet), c.B * (1 - 0.28 * wet)) end
+            return c
+        end
+        local V, T = {}, {}
+        local RN, SN = 16, 18
+        local aux = {}
+        S.rlGridMesh(V, T, RN + 1, SN, function(k, j)
+            local th = j / SN * math.pi * 2
+            local cs, sn = math.cos(th), math.sin(th)
+            if k == RN + 1 then return Vector3.new(math.sin(2 + s1) * 0.035 * L, L, 0) end   -- flat cap on top
+            local t = k / RN
+            local y = -0.5 + t * (L + 0.5)
+            local rr = rad * (1 - 0.3 * t)
+            local fl = 0
+            if t < 0.2 then
+                local u = (1 - t / 0.2) ^ 2
+                local lobe = (0.5 + 0.5 * math.cos(5 * th + s1 * 7)) ^ 1.5
+                fl = rad * u * (0.28 + 0.85 * lobe)
+            end
+            local bk = 0.06 * rad * math.noise(cs * 3 + s1, y * 0.4, sn * 3)
+            local rid = 0.05 * rad * (math.abs(math.noise(cs * 7 + s1, y * 0.12, sn * 7)) * 2 - 0.5)
+            local rd = rr + fl + bk + rid
+            local bend = math.sin(t * 2 + s1) * 0.035 * L * t
+            aux[k * SN + j + 1] = { g = math.clamp(-rid / (0.05 * rad) * 0.9, 0, 1), a = th, t = t }
+            return Vector3.new(cs * rd + bend, y, sn * rd)
+        end, function(k, j, pos, n)
+            local a = aux[k * SN + j + 1] or { g = 0, a = 0, t = 1 }
+            return barkColor(pos, n, a.t, a.g, a.a)
+        end, function(k, j, pos) return Vector3.new(pos.X, 0, pos.Z) end)
+        -- branches reaching into the canopy
+        local rng = Random.new(math.floor(seed * 100))
+        local nb = (L > 10) and rng:NextInteger(3, 5) or rng:NextInteger(1, 2)
+        for b = 1, nb do
+            local t0 = rng:NextNumber(0.55, 0.88)
+            local az, el = rng:NextNumber(0, math.pi * 2), math.rad(rng:NextNumber(32, 58))
+            local dir = Vector3.new(math.cos(az) * math.sin(el), math.cos(el), math.sin(az) * math.sin(el))
+            local len = L * rng:NextNumber(0.22, 0.38)
+            local r0 = rad * (1 - 0.3 * t0) * 0.5
+            local st = Vector3.new(math.sin(t0 * 2 + s1) * 0.035 * L * t0, -0.5 + t0 * (L + 0.5), 0)
+            local u = (math.abs(dir.Y) > 0.95) and Vector3.new(1, 0, 0) or dir:Cross(Vector3.new(0, 1, 0)).Unit
+            local w = dir:Cross(u)
+            local NR, NS = 6, 8
+            local cen = {}
+            S.rlGridMesh(V, T, NR, NS, function(k, j)
+                local kt = k / NR
+                local c = st + dir * (len * kt) + Vector3.new(0, -len * 0.12 * kt * kt, 0)
+                cen[k] = c
+                if k == NR then return c end
+                local th = j / NS * math.pi * 2
+                local r = r0 * (1 - 0.8 * kt)
+                return c + (u * math.cos(th) + w * math.sin(th)) * r
+            end, function(k, j, pos, n)
+                return barkColor(pos, n, 0.55, 0.15, 0)
+            end, function(k, j, pos) return pos - (cen[k] or st) end)
+        end
+        S.rlYield()
+        local c0 = S.rlBounds(V)
+        S.rlEmitMesh(em, V, T, -c0)
+        local mp = S.rlMeshPart(em, frame * CFrame.new(c0))
+        if not mp then pcall(function() em:Destroy() end); R.solids[p] = nil return end
+        mp.Reflectance = wet > 0.2 and 0.05 or 0
+        R.solids[p] = { part = mp, em = em, tris = #T * 2 }
+        pcall(function() p.LocalTransparencyModifier = 1 end)
     end
     -- a cloud of real leaves (diamond cards, two-sided) filling the shape of the part, lit from above, darker inside
     function S.rlBuildLeaves(p)
@@ -7076,6 +7513,8 @@ task.spawn(function()
                 local mt = p.Material
                 if S.rlIsFoliage(p) then
                     R.geoQ[#R.geoQ + 1] = { t = "leaf", p = p }
+                elseif S.rlIsTrunk(p) then
+                    R.geoQ[#R.geoQ + 1] = { t = "trunk", p = p }
                 elseif (mt == Enum.Material.Ice or mt == Enum.Material.Glacier) and p:IsA("BasePart") then
                     R.propBak[p] = R.propBak[p] or { r = p.Reflectance }
                     p.Reflectance = math.max(p.Reflectance, 0.45)
@@ -7088,6 +7527,7 @@ task.spawn(function()
                         R.propBak[p] = R.propBak[p] or { r = p.Reflectance, rf = p:IsA("MeshPart") and p.RenderFidelity or nil }
                         p.Reflectance = math.max(p.Reflectance, 0.05)
                         if p:IsA("MeshPart") then pcall(function() p.RenderFidelity = Enum.RenderFidelity.Precise end) end
+                        if S.rlRockOK(p) then R.geoQ[#R.geoQ + 1] = { t = "rock", p = p } end
                     end
                 end
                 if work >= 700 then break end
@@ -7105,11 +7545,21 @@ task.spawn(function()
             end
         end
         S.rl.geoQ = {}
+        for p in pairs(S.rl.geoHid or {}) do
+            if p.Parent then pcall(function() p.LocalTransparencyModifier = 0 end) end
+            S.rl.geoHid[p] = nil
+        end
         for p, r in pairs(S.rl.leaves or {}) do
             if r.part then pcall(function() r.part:Destroy() end) end
             if r.em then pcall(function() r.em:Destroy() end) end
             if p.Parent then pcall(function() p.LocalTransparencyModifier = 0 end) end
             S.rl.leaves[p] = nil
+        end
+        for p, r in pairs(S.rl.solids or {}) do
+            if r.part then pcall(function() r.part:Destroy() end) end
+            if r.em then pcall(function() r.em:Destroy() end) end
+            if p.Parent then pcall(function() p.LocalTransparencyModifier = 0 end) end
+            S.rl.solids[p] = nil
         end
         for p, r in pairs(S.rl.propBak or {}) do
             if p.Parent then pcall(function() p.Reflectance = r.r; if r.rf then p.RenderFidelity = r.rf end end) end
@@ -7124,12 +7574,12 @@ task.spawn(function()
     end
     function S.rlGeoWorker()
         S.rl.geoW = S.rl.geoW or 0
-        while S.rl.geoW < 4 and #S.rl.geoQ > S.rl.geoW do
+        while S.rl.geoW < 5 and #S.rl.geoQ > S.rl.geoW do
             S.rl.geoW = S.rl.geoW + 1
             task.spawn(function()
                 while S.rl.on and #S.rl.geoQ > 0 do
                     local job = table.remove(S.rl.geoQ, 1)
-                    if job.t == "leaf" then pcall(S.rlBuildLeaves, job.p) else
+                    if job.t == "leaf" then pcall(S.rlBuildLeaves, job.p) elseif job.t == "rock" then pcall(S.rlBuildRock, job.p) elseif job.t == "trunk" then pcall(S.rlBuildTrunk, job.p) else
                     local tbl = (job.t == "patch") and S.rl.geoPatches or S.rl.geoPanels
                     local key = (job.t == "patch") and (job.ix .. "," .. job.iz) or job.key
                     local old = tbl[key]
@@ -7160,7 +7610,7 @@ task.spawn(function()
             return
         end
         local cp = cam.CFrame.Position
-        local moved = (not R.scanPos) or (R.scanPos - cp).Magnitude > 14 or (os.clock() - (R.scanT or 0)) > 6
+        local moved = (not R.scanPos) or (R.scanPos - cp).Magnitude > 30 or (os.clock() - (R.scanT or 0)) > 10
         if moved then R.scanPos, R.scanT = cp, os.clock() end
         if R.geo then
             local SZ = S.rl.pixel and 16 or 24
@@ -7177,8 +7627,9 @@ task.spawn(function()
                         if d2 <= RR * RR + 1 then
                             local key = (cix + dx) .. "," .. (ciz + dz)
                             local d2h = (R.geoPatches[(cix + dx) .. "," .. (ciz + dz)] and d2 * 1.6 or d2)
-                            local want = (not S.rl.pixel and 0.25) or (d2h <= 4 and 0.25) or (d2h <= 25 and 0.5) or (d2h <= 144 and 1.0) or 2.0   -- far tiles are coarser, near ones are fine
+                            local want = (not S.rl.pixel and 0.25) or (d2h <= 1 and 0.125) or (d2h <= 4 and 0.25) or (d2h <= 25 and 0.5) or (d2h <= 144 and 1.0) or 2.0   -- far tiles are coarser, near ones are fine
                             local ex = R.geoPatches[key]
+                            if not ex then want = math.max(want, 1.0) end   -- first pass: the whole map comes in coarse and fast, then sharpens near you
                             if not pend[key] and (not ex or (ex.px and ex.px > want + 0.01)) then list[#list + 1] = { ix = cix + dx, iz = ciz + dz, d = d2, px = want } end
                         end
                     end
@@ -7186,9 +7637,12 @@ task.spawn(function()
                 table.sort(list, function(a, b) return a.d < b.d end)
                 for _, e in ipairs(list) do R.geoQ[#R.geoQ + 1] = { t = "patch", ix = e.ix, iz = e.iz, y0 = cp.Y + 4, px = e.px } end
             end
-            for key, r in pairs(R.geoPatches) do
+            local pcount = 0
+            for _ in pairs(R.geoPatches) do pcount = pcount + 1 end
+            for key, r in pairs(R.geoPatches) do   -- built ground stays loaded; only a huge pile (memory safety) drops the far ones
                 local a, b = key:match("(-?%d+),(-?%d+)")
-                if math.max(math.abs(tonumber(a) - cix), math.abs(tonumber(b) - ciz)) > RR + 1 then
+                if pcount > 4500 and math.max(math.abs(tonumber(a) - cix), math.abs(tonumber(b) - ciz)) > RR + 1 then
+                    pcount = pcount - 1
                     for _, k in ipairs({ "part", "blades", "rocks" }) do if r[k] then pcall(function() r[k]:Destroy() end) end end
                     for _, k in ipairs({ "em", "eb", "er" }) do if r[k] then pcall(function() r[k]:Destroy() end) end end
                     R.geoPatches[key] = nil
@@ -7208,7 +7662,8 @@ task.spawn(function()
             local PS = R.pixel and 4 or 8
             local whole = R.geoR >= 13
             local PR = whole and 1500 or (R.geoR * 16 + 40)
-            if cnt < 12000 and moved then
+            local need, topOK = {}, {}
+            if cnt < 30000 and moved then
                 pcall(function()
                     local op = OverlapParams.new()
                     op.FilterType = Enum.RaycastFilterType.Exclude
@@ -7221,21 +7676,24 @@ task.spawn(function()
                         if #cand >= 60000 or pi > 12000 then break end
                         local mt = p.Material
                         if p:IsA("Part") and p.Shape == Enum.PartType.Block and p.Transparency < 0.4 and mt ~= Enum.Material.Glass and mt ~= Enum.Material.Neon and mt ~= Enum.Material.ForceField
-                           and (R.pixel or S.rlWallKind[mt]) and (p.Size.Y >= 2 or p.Size.Magnitude >= 5) and not rlIsCharacter(p) then
+                           and (R.pixel or S.rlWallKind[mt]) and p.Size.Magnitude >= 1.2 and not rlIsCharacter(p) then
                             for f = 1, (R.pixel and 5 or 4) do
                                 local n, u, v, Wd, Ht, half = S.rlFaceInfo(p, f)
                                 local nw = p.CFrame:VectorToWorldSpace(n)
                                 local okFace = (f == 5) and (nw.Y > 0.9 and p.Size.Magnitude < 10) or (f ~= 5 and math.abs(nw.Y) < 0.3)   -- (big floors get the ground patches)
-                                if Wd >= 2 and Ht >= 2 and okFace and (whole or nw:Dot(cp - p.Position) > 0) then
+                                if Wd >= 0.5 and Ht >= 0.5 and okFace and (whole or nw:Dot(cp - p.Position) > 0) then
                                     for iu = 0, math.ceil(Wd / PS) - 1 do
                                         for iv = 0, math.ceil(Ht / PS) - 1 do
                                             local key = p:GetDebugId() .. ":" .. f .. ":" .. iu .. ":" .. iv
+                                            need[p] = (need[p] or 0) + 1
+                                            if f == 5 then topOK[p] = true end
                                             local ex = R.geoPanels[key]
                                             if not pend[key] and (not ex or ex.px) then
                                                 local pc = (p.CFrame * CFrame.new(n * half + u * ((iu * PS + PS / 2) - Wd / 2) + v * ((iv * PS + PS / 2) - Ht / 2))).Position
                                                 local d = (pc - cp).Magnitude
                                                 local dd = ex and d * 1.3 or d   -- an existing tile only sharpens once you are clearly inside the next range
                                                 local want = (dd < 20 and 0.0625) or (dd < 50 and 0.125) or (dd < 150 and 0.25) or (dd < 400 and 0.5) or 1.0   -- super far = least detail
+                                                if not ex then want = math.max(want, 0.5) end   -- first pass coarse, sharpened later
                                                 if not ex or (ex.px > 0 and ex.px > want + 0.001) then
                                                     cand[#cand + 1] = { key = key, p = p, f = f, iu = iu, iv = iv, d = d, px = want }
                                                 end
@@ -7252,6 +7710,26 @@ task.spawn(function()
                         if c.d < PR then R.geoQ[#R.geoQ + 1] = { t = "panel", key = c.key, p = c.p, f = c.f, iu = c.iu, iv = c.iv, px = c.px } end
                     end
                 end)
+            end
+            if moved and cnt < 30000 then   -- hide the original surface (client-side transparency) once real 3D covers all of it
+                R.geoHid = R.geoHid or {}
+                local have = {}
+                for _, r in pairs(R.geoPanels) do
+                    if r.part0 then have[r.part0] = (have[r.part0] or 0) + 1 end
+                end
+                for p, nd in pairs(need) do
+                    if whole and not R.geoFail and topOK[p] and (have[p] or 0) >= nd and p.Parent and not R.geoHid[p] then
+                        R.geoHid[p] = true
+                        pcall(function() p.LocalTransparencyModifier = 1 end)
+                    end
+                end
+                for p in pairs(R.geoHid) do
+                    if not p.Parent then R.geoHid[p] = nil
+                    elseif not need[p] or (have[p] or 0) < need[p] then
+                        pcall(function() p.LocalTransparencyModifier = 0 end)
+                        R.geoHid[p] = nil
+                    end
+                end
             end
             for key, r in pairs(R.geoPanels) do   -- far away or gone
                 if not r.part0 or not r.part0.Parent or (r.part and (r.part.Position - cp).Magnitude > PR + 40) then
@@ -9037,6 +9515,7 @@ task.spawn(function()
             if type(d.pop.noMusic) == "boolean" then S.pop.noMusic = d.pop.noMusic end
             if type(d.pop.domeSize) == "number" and d.pop.domeSize >= 1 and d.pop.domeSize <= 3 then S.pop.domeSize = math.floor(d.pop.domeSize) end
             if type(d.pop.domeQuick) == "boolean" then S.pop.domeQuick = d.pop.domeQuick end
+            if type(d.pop.introOff) == "boolean" then S.pop.introOff = d.pop.introOff end
             if type(d.pop.tag) == "table" then
                 for k, v in pairs(S.pop.tag) do
                     local sv = d.pop.tag[k]
@@ -12110,8 +12589,9 @@ task.spawn(function()
             { 34.6, 38.4, "A SANCTUARY RISES" },
             { 39.0, 41.2, "WELCOME" },
         }
+        function S.introIsOff() return S.pop.introOff == true and not S.introForce end   -- Settings: "Intro Scenes" off = no cinematic and no tutorial, the menu just opens
         function S.domeTimes()   -- seconds: the black hole explodes, plates need to seal, whole scene ends
-            if S.pop.domeQuick then return 2.2, 1.9, 4.2 end
+            if S.pop.domeQuick or S.introIsOff() then return 2.2, 1.9, 4.2 end
             return 26, 9, 42
         end
         function S.domeIntroLeft()   -- the menus wait for the scene (they appear while the dome is closing)
@@ -17994,8 +18474,10 @@ local lt = 1 + rnd:NextNumber() * 1.4
         function S.replayIntro()   -- plays the dome intro and cutscene again: the menu closes and reopens by itself
             pcall(S.roamStop)
             local h = S.hudApi
+            S.introForce = true   -- a replay always plays, even with Intro Scenes off
             if h and h.closeStart then pcall(h.closeStart) end
             task.delay(0.8, function() if h and h.openStart then pcall(h.openStart) end end)
+            task.delay(4, function() S.introForce = nil end)
         end
         function S.suckFree(c)   -- everything is put back exactly as it was
             if c.suckFreed then return end
@@ -18782,7 +19264,7 @@ local lt = 1 + rnd:NextNumber() * 1.4
             FX = { t0 = os.clock(), plates = {}, frame = 0 }
             DOME_R = S.domeRadiusFor(cam.CFrame.Position - Vector3.new(0, FLOOR_DY, 0))
             FX.tImp, FX.sealT, FX.tEnd = S.domeTimes()
-            FX.quick = S.pop.domeQuick == true
+            FX.quick = S.pop.domeQuick == true or S.introIsOff()
             FX.tForm = FX.quick and FX.tImp or FX.tImp + 3   -- the white-out lasts a few seconds, then the dome starts to form
             local look0 = cam.CFrame.LookVector
             local D0 = Vector3.new(look0.X, 0, look0.Z)
@@ -20090,7 +20572,7 @@ local lt = 1 + rnd:NextNumber() * 1.4
         end
 
         -- same as:  loadstring(game:HttpGet(<url>))()
-        local function runOpt(key)
+        local function runOpt(key, auto)
             _G.NoVR_OptRan = _G.NoVR_OptRan or {}
             local ranKey = OPT_URL[key]   -- keyed by link: two switches that share one loader only run it once
             if _G.NoVR_OptRan[ranKey] then return end
@@ -20100,7 +20582,14 @@ local lt = 1 + rnd:NextNumber() * 1.4
                 _G.NoVR_OptRan[ranKey] = nil
                 OPT_DOWN[key] = true
                 Opt[key] = false
-                pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", { Title = OPT_NAME[key], Text = "Unavailable - it could not load. Tap it to try again.", Duration = 4 }) end)
+                if not auto then pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", { Title = OPT_NAME[key], Text = "Unavailable - it could not load. Tap it to try again.", Duration = 4 }) end) end
+                task.delay(45, function()   -- keeps trying on its own: when the service is back up it just turns on
+                    if OPT_DOWN[key] then
+                        OPT_DOWN[key] = nil
+                        Opt[key] = true
+                        runOpt(key, true)
+                    end
+                end)
             end
             task.spawn(function()
                 local url = OPT_URL[key]
@@ -20426,7 +20915,7 @@ local lt = 1 + rnd:NextNumber() * 1.4
                 if okd then return end
                 S.devShowing = false
             end
-            if S.pop.tutDone ~= true and S.showTutorial then
+            if S.pop.tutDone ~= true and S.showTutorial and not S.introIsOff() then
                 pcall(setLook, false)
                 local okt = pcall(S.showTutorial, function() openStart() end)
                 if okt then return end
@@ -34844,7 +35333,7 @@ local lt = 1 + rnd:NextNumber() * 1.4
                 local master = btn(104, 38, function() S.rlSet(not R.on) end)
                 local rows = {
                     { "light", "REAL LIGHTING + SOFT SHADOWS (Future lighting):  ", "Future lighting gives per-pixel shadows, soft sun shadows, lamps that cast shadows and sharper reflections. Needs an executor that can switch it, and the game must allow it." },
-                    { "clouds", "VOLUMETRIC CLOUDS + SUN, MOON, STARS:  ", "" },
+                    { "clouds", "3D VOLUMETRIC CLOUDS + SUN, MOON, STARS:  ", "" },
                     { "mats", "REAL MATERIALS NEAR YOU (swap plain plastic):  ", "" },
                     { "pbr", "GENERATED PBR TEXTURES (bump, roughness, metal):  ", "" },
                     { "atmo", "HAZE, GOD RAYS, DEPTH OF FIELD, COLOUR GRADING:  ", "" },
@@ -36436,6 +36925,387 @@ local lt = 1 + rnd:NextNumber() * 1.4
                 if not D.root or not D.gui or not D.gui.Parent then S.spdBuild() end
             end
             task.spawn(function() task.wait(2); pcall(S.spdBuild) end)
+
+            -- ===== GEST BUTTON: a see-through button on the screen with quick hand gestures (Point, Thumb, Open Hand, Fist) and the two-hand Punch =====
+            S.gb = { shown = true, hand = "R", punch = false }
+            S.gbPoses = {   -- fist (middle+ring+pinky), index, thumb  (same channel values the pose keys use)
+                Point = { 1, 0, 1 }, Thumb = { 1, 1, 1 }, Open = { 0, 0, 0 }, Fist = { 1, 1, 0 },
+            }
+            function S.gbRelease()
+                S.animStop()
+                S.gb.punch = false
+                S.gestSet("L", false); S.gestSet("R", false)
+                local m = S.GMAP
+                for _, side in ipairs({ "L", "R" }) do   -- hands back to normal reach
+                    S[m[side].reach] = 2
+                end
+                if S.gb.refresh then S.gb.refresh() end
+            end
+            function S.gbPose(name)
+                local v = S.gbPoses[name]
+                if not v then return end
+                if S.gb.punch then S.animStop(); S.gb.punch = false end
+                local p = {}
+                for _, side in ipairs({ "L", "R" }) do
+                    if S.gb.hand == "B" or S.gb.hand == side then
+                        p[side] = { fist = v[1], index = v[2], thumb = v[3], mid = v[1], ring = v[1], pinky = v[1] }
+                    end
+                end
+                S.poseSet(p)
+                if S.gb.refresh then S.gb.refresh() end
+            end
+            function S.gbPunch()
+                if S.gb.punch then S.gbRelease() return end
+                S.gb.punch = true
+                local a = S.poseGet()
+                for _, side in ipairs({ "L", "R" }) do   -- both hands make a fist
+                    local g = a[side]
+                    g.fist, g.mid, g.ring, g.pinky, g.index, g.thumb = 1, 1, 1, 1, 1, 0
+                    g.reach = 1.6
+                end
+                local b = S.poseGet()
+                for _, side in ipairs({ "L", "R" }) do
+                    local g = b[side]
+                    g.fist, g.mid, g.ring, g.pinky, g.index, g.thumb = 1, 1, 1, 1, 1, 0
+                    g.reach = 4.6
+                end
+                S.animPlay({ { pose = b, dur = 0.14, hold = 0.03 }, { pose = a, dur = 0.18, hold = 0.03 } }, true)
+                if S.gb.refresh then S.gb.refresh() end
+            end
+            function S.gbBuild()
+                local D = S.gb
+                if D.gui and D.gui.Parent then return end
+                local sg = Instance.new("ScreenGui")
+                sg.Name = "NoVR_GestButton"
+                sg.ResetOnSpawn = false
+                sg.DisplayOrder = 1990
+                sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+                pcall(function() sg.ScreenInsets = Enum.ScreenInsets.None end)
+                local okp = pcall(function() sg.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
+                if not okp or not sg.Parent then pcall(function() sg.Parent = lp:WaitForChild("PlayerGui", 5) end) end
+                D.gui = sg
+                local root = Instance.new("Frame")
+                root.BackgroundTransparency = 1
+                root.AnchorPoint = Vector2.new(0, 0.5)
+                root.Position = UDim2.new(0, 10, 0.5, 0)
+                root.Size = UDim2.fromOffset(60, 44)
+                root.Parent = sg
+                D.root = root
+                local btn = Instance.new("TextButton")
+                btn.Size = UDim2.fromOffset(60, 44)
+                btn.BackgroundColor3 = Color3.fromRGB(30, 14, 64)
+                btn.BackgroundTransparency = 0.55   -- see-through, but not fully
+                btn.Text = "Gest"
+                btn.Font = Enum.Font.GothamBlack
+                btn.TextSize = 15
+                btn.TextColor3 = WHITE
+                btn.TextTransparency = 0.1
+                btn.AutoButtonColor = true
+                btn.Parent = root
+                corner(btn, 12)
+                local bs = stroke(btn, PINK, 1.5, 0.35)
+                -- the gesture panel (opens beside the button)
+                local panel = Instance.new("Frame")
+                panel.Position = UDim2.fromOffset(68, -78)
+                panel.Size = UDim2.fromOffset(176, 200)
+                panel.BackgroundColor3 = Color3.fromRGB(18, 10, 40)
+                panel.BackgroundTransparency = 0.3
+                panel.BorderSizePixel = 0
+                panel.Visible = false
+                panel.Parent = root
+                corner(panel, 14)
+                stroke(panel, PINK, 1.4, 0.2)
+                local function mk(text, x, y, w, h, fn)
+                    local b = Instance.new("TextButton")
+                    b.Position = UDim2.fromOffset(x, y)
+                    b.Size = UDim2.fromOffset(w, h)
+                    b.BackgroundColor3 = Color3.fromRGB(44, 22, 92)
+                    b.BackgroundTransparency = 0.25
+                    b.Text = text
+                    b.Font = Enum.Font.GothamBold
+                    b.TextSize = 13
+                    b.TextColor3 = WHITE
+                    b.AutoButtonColor = true
+                    b.Parent = panel
+                    corner(b, 9)
+                    b.Activated:Connect(function() pcall(fn) end)
+                    return b
+                end
+                local handB
+                handB = mk("", 8, 8, 160, 28, function()
+                    D.hand = (D.hand == "R") and "L" or (D.hand == "L") and "B" or "R"
+                    if D.refresh then D.refresh() end
+                end)
+                mk("Point", 8, 42, 78, 30, function() S.gbPose("Point") end)
+                mk("Thumb", 90, 42, 78, 30, function() S.gbPose("Thumb") end)
+                mk("Open Hand", 8, 76, 78, 30, function() S.gbPose("Open") end)
+                mk("Fist", 90, 76, 78, 30, function() S.gbPose("Fist") end)
+                local punchB = mk("PUNCH", 8, 112, 160, 34, function() S.gbPunch() end)
+                punchB.TextSize = 15
+                punchB.BackgroundColor3 = Color3.fromRGB(120, 36, 150)
+                mk("Release hands", 8, 152, 160, 34, function() S.gbRelease() end)
+                D.refresh = function()
+                    handB.Text = "HAND:  " .. ((D.hand == "B") and "BOTH" or (D.hand == "L") and "LEFT" or "RIGHT")
+                    punchB.Text = D.punch and "STOP PUNCH" or "PUNCH (both hands)"
+                    bs.Transparency = (D.punch or S.gest.L.on or S.gest.R.on) and 0 or 0.35
+                end
+                btn.Activated:Connect(function()
+                    panel.Visible = not panel.Visible
+                    D.refresh()
+                end)
+                D.refresh()
+                root.Visible = D.shown
+            end
+            function S.gbToggle()
+                local D = S.gb
+                D.shown = not D.shown
+                if D.root then D.root.Visible = D.shown end
+                if not D.root or not D.gui or not D.gui.Parent then S.gbBuild() end
+            end
+            task.spawn(function() task.wait(2.5); pcall(S.gbBuild) end)
+
+            -- ===== 3D VOLUMETRIC CLOUDS: real puffy cloud banks made of overlapping soft spheres, lit by the sun, that follow the weather, the time of day and the height you are at =====
+            S.cl = { clusters = {}, t = 0, drift = Vector3.zero, colT = 0, acc = 0, alt = nil }
+            function S.clClear()
+                local C = S.cl
+                if C.folder then pcall(function() C.folder:Destroy() end) end
+                C.folder, C.clusters, C.parts, C.sizeK = nil, {}, nil, nil
+            end
+            function S.clBuild()
+                local C = S.cl
+                S.clClear()
+                local f = Instance.new("Folder")
+                f.Name = "NoVR_Clouds"
+                f.Parent = workspace
+                C.folder = f
+                local N = IS_MOBILE and 16 or 30
+                local rng = Random.new(4711)
+                for i = 1, N do
+                    local cu = { ox = rng:NextNumber(-1, 1), oz = rng:NextNumber(-1, 1), layer = rng:NextInteger(0, 2), a = 0, puffs = {} }
+                    cu.rx = rng:NextNumber(120, 230)
+                    cu.hgt = rng:NextNumber(50, 100)
+                    for k = 1, rng:NextInteger(9, 14) do
+                        local ax, az = rng:NextNumber(-1, 1), rng:NextNumber(-1, 1)
+                        local fall = math.clamp(1 - math.sqrt(ax * ax + az * az) * 0.7, 0.12, 1)
+                        local d = rng:NextNumber(0.35, 0.62) * cu.rx * (0.55 + fall * 0.9)
+                        local part = Instance.new("Part")
+                        part.Shape = Enum.PartType.Ball
+                        part.Anchored, part.CanCollide, part.CanQuery, part.CanTouch, part.CastShadow, part.Locked = true, false, false, false, false, true
+                        part.Material = Enum.Material.SmoothPlastic
+                        part.Size = Vector3.new(d, d, d)
+                        part.Transparency = 1
+                        part.Parent = f
+                        cu.puffs[k] = { part = part, d = d, off = Vector3.new(ax * cu.rx, fall * cu.hgt * rng:NextNumber(0.3, 1), az * cu.rx * 0.7), bt = 0.16 + (1 - fall) * 0.3 }
+                    end
+                    C.clusters[i] = cu
+                end
+                C.sizeK = 1
+            end
+            function S.clStep(dt)
+                local C, R = S.cl, S.rl
+                if not (R.on and R.clouds) then
+                    if C.folder then S.clClear() end
+                    return
+                end
+                C.acc = C.acc + dt
+                if C.acc < 0.07 then return end
+                dt = C.acc
+                C.acc = 0
+                if not C.folder or not C.folder.Parent then S.clBuild() end
+                local cam = workspace.CurrentCamera
+                if not cam then return end
+                local cp = cam.CFrame.Position
+                local hs = math.clamp(cam.HeadScale, 1, 30)
+                -- the weather (when the Weather pack is on) or a fair default
+                local w = S.wx
+                local cur = (w.on and w.cur) or nil
+                local cover, dark, rain, snow, sand, green, wind = 0.35, 0, 0, 0, 0, 0, 3
+                if cur then
+                    local k = w.strength or 1
+                    cover, dark, rain, snow, sand, green, wind = cur.cover or 0, cur.dark or 0, (cur.rain or 0) * k, (cur.snow or 0) * k, (cur.sand or 0) * k, cur.green or 0, (cur.wind or 3) * k
+                end
+                -- surroundings: how high the ground is under you decides how high the clouds hang
+                C.gT = (C.gT or 0) - dt
+                if C.gT <= 0 then
+                    C.gT = 1.5
+                    pcall(function()
+                        local rp = RaycastParams.new()
+                        rp.FilterType = Enum.RaycastFilterType.Exclude
+                        rp.FilterDescendantsInstances = { lp.Character, cam, C.folder }
+                        local g = workspace:Raycast(cp, Vector3.new(0, -2000, 0), rp)
+                        C.gy = g and g.Position.Y or nil
+                    end)
+                end
+                local ground = math.min(cp.Y, C.gy or (w.groundY or (cp.Y - 10)))
+                local altT = math.max(cp.Y, ground) + (300 + 90 * (1 - cover) - 90 * rain) * hs
+                C.alt = C.alt and (C.alt + (altT - C.alt) * math.min(dt * 0.6, 1)) or altT
+                -- wind
+                local ang = math.rad(w.wdir or 270)
+                local wv = Vector3.new(math.sin(ang), 0, -math.cos(ang))
+                C.drift = C.drift + wv * ((4 + wind * 1.3) * hs * dt)
+                -- sun and colours
+                local lg = game:GetService("Lighting")
+                local sun = lg:GetSunDirection()
+                local e = sun.Y
+                C.colT = C.colT - dt
+                if C.colT <= 0 then
+                    C.colT = 1.2
+                    local day = math.clamp((e + 0.08) / 0.3, 0, 1)
+                    local gold = math.clamp(1 - math.abs(e - 0.06) / 0.22, 0, 1)
+                    local lit = Color3.fromRGB(255, 255, 255):Lerp(Color3.fromRGB(255, 168, 112), gold * 0.8)
+                    local shade = Color3.fromRGB(150, 166, 198):Lerp(Color3.fromRGB(126, 92, 138), gold * 0.7)
+                    lit = lit:Lerp(Color3.fromRGB(62, 74, 112), 1 - day)
+                    shade = shade:Lerp(Color3.fromRGB(22, 28, 50), 1 - day)
+                    local da = math.clamp(dark * 1.1 + rain * 0.3, 0, 1)
+                    lit = lit:Lerp(Color3.fromRGB(112, 116, 128), da)
+                    shade = shade:Lerp(Color3.fromRGB(52, 55, 66), da)
+                    if snow > 0.1 then lit = lit:Lerp(Color3.fromRGB(226, 233, 243), snow * 0.5) end
+                    if sand > 0.1 then lit = lit:Lerp(Color3.fromRGB(208, 163, 104), sand * 0.7); shade = shade:Lerp(Color3.fromRGB(140, 104, 66), sand * 0.7) end
+                    if green > 0.1 then lit = lit:Lerp(Color3.fromRGB(116, 146, 98), green * 0.5); shade = shade:Lerp(Color3.fromRGB(60, 84, 56), green * 0.5) end
+                    C.lit, C.shade = lit, shade
+                    C.recolor = true
+                end
+                local nShow = math.floor(4 + cover * (#C.clusters - 4) + 0.5)
+                local sK = (0.75 + cover * 0.55 + rain * 0.2) * hs
+                local Rw = 1500 * hs
+                local parts, cfs = {}, {}
+                for i, cu in ipairs(C.clusters) do
+                    local px = cu.ox * Rw + C.drift.X * (1 + cu.layer * 0.12)
+                    local pz = cu.oz * Rw + C.drift.Z * (1 + cu.layer * 0.12)
+                    local dx = ((px - cp.X + Rw) % (2 * Rw)) - Rw
+                    local dz = ((pz - cp.Z + Rw) % (2 * Rw)) - Rw
+                    local dist = math.sqrt(dx * dx + dz * dz)
+                    local want = (i <= nShow) and math.clamp((Rw - dist) / (Rw * 0.25), 0, 1) or 0
+                    cu.a = cu.a + (want - cu.a) * math.min(dt * 1.2, 1)
+                    local center = Vector3.new(cp.X + dx, C.alt + cu.layer * 70 * hs, cp.Z + dz)
+                    for _, pf in ipairs(cu.puffs) do
+                        local part = pf.part
+                        if cu.a < 0.02 then
+                            if part.Transparency < 1 then part.Transparency = 1 end
+                        else
+                            parts[#parts + 1] = part
+                            cfs[#cfs + 1] = CFrame.new(center + pf.off * sK)
+                            part.Transparency = 1 - (1 - pf.bt) * cu.a
+                            if math.abs((pf.k or 1) - sK) > 0.02 then part.Size = Vector3.new(pf.d * sK, pf.d * sK, pf.d * sK); pf.k = sK end
+                            if C.recolor and C.lit then
+                                local o = pf.off
+                                local nrm = Vector3.new(o.X, o.Y * 1.6 + cu.hgt * 0.3, o.Z)
+                                local t = 0.5 + 0.5 * (nrm.Magnitude > 0 and nrm.Unit:Dot(sun) or 0)
+                                t = math.clamp(t * 0.55 + (o.Y / cu.hgt) * 0.5, 0, 1)
+                                part.Color = C.shade:Lerp(C.lit, t)
+                            end
+                        end
+                    end
+                end
+                C.recolor = false
+                if #parts > 0 then pcall(function() workspace:BulkMoveTo(parts, cfs, Enum.BulkMoveMode.FireCFrameChanged) end) end
+            end
+
+            -- ===== RAIN DROPS ON YOUR SCREEN: while it rains outside, drops hit the "lens", grow, hang, then slide down and leave trails =====
+            S.wd = { drops = {}, acc = 0 }
+            function S.wxDropsStep(dt)
+                local D, w = S.wd, S.wx
+                local rain = (w.on and w.cur) and math.clamp((w.cur.rain or 0) * (w.strength or 1), 0, 1) or 0
+                local out = 1 - (w.indoor or 0)
+                local rate = rain * out * (IS_MOBILE and 7 or 12)
+                if rate < 0.05 and #D.drops == 0 then
+                    if D.gui then pcall(function() D.gui:Destroy() end); D.gui = nil end
+                    return
+                end
+                if not D.gui or not D.gui.Parent then
+                    local sg = Instance.new("ScreenGui")
+                    sg.Name = "NoVR_RainDrops"
+                    sg.ResetOnSpawn = false
+                    sg.IgnoreGuiInset = true
+                    sg.DisplayOrder = 80
+                    pcall(function() sg.ScreenInsets = Enum.ScreenInsets.None end)
+                    local okp = pcall(function() sg.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
+                    if not okp or not sg.Parent then pcall(function() sg.Parent = lp:WaitForChild("PlayerGui", 5) end) end
+                    D.gui = sg
+                end
+                local vh = (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.Y) or 800
+                local ui = math.clamp(vh / 1000, 0.7, 1.4)
+                D.acc = D.acc + rate * dt
+                while D.acc >= 1 do
+                    D.acc = D.acc - 1
+                    if #D.drops < (IS_MOBILE and 38 or 64) then
+                        pcall(function()
+                            local sz = (7 + math.random() ^ 2 * 24) * ui
+                            local x, y = math.random(), math.random() * 0.92
+                            local f = Instance.new("Frame")
+                            f.AnchorPoint = Vector2.new(0.5, 0.5)
+                            f.Position = UDim2.fromScale(x, y)
+                            f.Size = UDim2.fromOffset(sz * 0.3, sz * 0.34)
+                            f.BackgroundColor3 = Color3.fromRGB(235, 242, 255)
+                            f.BackgroundTransparency = 0.86
+                            f.BorderSizePixel = 0
+                            f.Parent = D.gui
+                            local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0.5, 0); c.Parent = f
+                            local st = Instance.new("UIStroke"); st.Color = Color3.new(1, 1, 1); st.Thickness = 1; st.Transparency = 0.55; st.Parent = f
+                            local gr = Instance.new("UIGradient")
+                            gr.Rotation = 90
+                            gr.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.5), NumberSequenceKeypoint.new(1, 0) })
+                            gr.Parent = f
+                            local hl = Instance.new("Frame")
+                            hl.Size = UDim2.fromScale(0.3, 0.26)
+                            hl.Position = UDim2.fromScale(0.2, 0.14)
+                            hl.BackgroundColor3 = Color3.new(1, 1, 1)
+                            hl.BackgroundTransparency = 0.2
+                            hl.BorderSizePixel = 0
+                            hl.Parent = f
+                            local hc = Instance.new("UICorner"); hc.CornerRadius = UDim.new(0.5, 0); hc.Parent = hl
+                            local tr
+                            if sz > 15 * ui then
+                                tr = Instance.new("Frame")
+                                tr.AnchorPoint = Vector2.new(0.5, 0)
+                                tr.Position = UDim2.fromScale(x, y)
+                                tr.Size = UDim2.fromOffset(sz * 0.28, 0)
+                                tr.BackgroundColor3 = Color3.fromRGB(235, 242, 255)
+                                tr.BackgroundTransparency = 0.92
+                                tr.BorderSizePixel = 0
+                                tr.Parent = D.gui
+                                local tc = Instance.new("UICorner"); tc.CornerRadius = UDim.new(0.5, 0); tc.Parent = tr
+                            end
+                            D.drops[#D.drops + 1] = { f = f, st = st, hl = hl, tr = tr, x = x, y = y, y0 = y, sz = sz, age = 0, life = 3.5 + math.random() * 4.5, slide = (sz > 15 * ui) and (0.8 + math.random() * 2.5) or 1e9, vy = 0 }
+                        end)
+                    else
+                        D.acc = 0
+                    end
+                end
+                for i = #D.drops, 1, -1 do
+                    local d = D.drops[i]
+                    d.age = d.age + dt * (rain < 0.03 and 3 or 1)
+                    local grow = math.min(1, d.age / 0.18)
+                    local fade = math.clamp((d.life - d.age) / 0.9, 0, 1)
+                    if d.age > d.slide then
+                        d.vy = math.min(d.vy + dt * 0.03 * (d.sz / 20), 0.28)
+                        d.y = d.y + d.vy * dt
+                    end
+                    if d.age >= d.life or d.y > 1.08 then
+                        pcall(function() d.f:Destroy() end)
+                        if d.tr then pcall(function() d.tr:Destroy() end) end
+                        table.remove(D.drops, i)
+                    else
+                        local s2 = d.sz * (0.3 + 0.7 * grow)
+                        d.f.Position = UDim2.fromScale(d.x, d.y)
+                        d.f.Size = UDim2.fromOffset(s2, s2 * 1.14)
+                        d.f.BackgroundTransparency = 0.86 + (1 - fade) * 0.14
+                        d.st.Transparency = 0.55 + (1 - fade) * 0.45
+                        d.hl.BackgroundTransparency = 0.2 + (1 - fade) * 0.8
+                        if d.tr then
+                            d.tr.Position = UDim2.fromScale(d.x, d.y0)
+                            d.tr.Size = UDim2.new(0, d.sz * 0.28, d.y - d.y0, 0)
+                            d.tr.BackgroundTransparency = 0.92 + (1 - fade) * 0.08
+                        end
+                    end
+                end
+            end
+            if not S.clConn then
+                S.clConn = game:GetService("RunService").Heartbeat:Connect(function(dt)
+                    pcall(S.clStep, dt)
+                    pcall(S.wxDropsStep, dt)
+                end)
+            end
 
             -- ===== OLD MAP REVAMP: the old floating-island map (v2.5-era) rebuilt from parts, on YOUR screen only =====
             function S.omBuild(base)
@@ -38225,6 +39095,7 @@ local lt = 1 + rnd:NextNumber() * 1.4
                 add({ name = "Keybinds", sec = "Controls", sub = "Change any key", badge = "OPEN", fn = openKeys })
                 add({ name = "Bouncy Ball", sec = "Quick", sub = "Your VR rig bounces and rolls", get = onoff(function() return S.ball ~= nil end), fn = function() if S.ball then S.ballStop() else S.ballStart() end end })
                 add({ name = "Speed Bar", sec = "Menus", sub = "Show / hide the walk-speed slider at the bottom of the screen", badge = "TOGGLE", fn = function() S.spdToggle() end })
+                add({ name = "Gest Button", sec = "Menus", sub = "Show / hide the see-through Gest button (Point, Thumb, Open Hand, Fist, Punch)", badge = "TOGGLE", fn = function() S.gbToggle() end })
                 add({ name = "Easy Builder", sec = "Menus", sub = "Pick any item, aim, click: it flies to you and places perfectly (red = blocked)", badge = "OPEN", fn = function() if S.ovl.easybuild then S.ovl.easybuild() end end })
                 add({ name = "Seasons", sec = "Menus", sub = "Replace the snow: spring, summer, autumn, winter", badge = "OPEN", fn = function() if S.ovl.seasons then S.ovl.seasons() end end })
                 add({ name = "Unload Script", sec = "Menus", sub = "Remove the script and rejoin as your normal character", badge = "OPEN", fn = function() if S.ovl.unload then S.ovl.unload() end end })
@@ -38262,6 +39133,8 @@ local lt = 1 + rnd:NextNumber() * 1.4
                 add({ name = "Black hole: free roam", sec = "Quick", sub = "No cutscene cameras: move freely while it sucks up the whole map until nothing is left", badge = "START", fn = function() if S.roamStart then S.roamStart() end end })
                 add({ name = "Reset back to normal", sec = "Quick", sub = "Stops the black hole and brings the whole map back", badge = "RESET", fn = function() if S.roamReset then S.roamReset() end end })
                 add({ name = "Replay intro", sec = "Quick", sub = "Plays the dome intro and cutscene again (the menu reopens by itself)", badge = "PLAY", fn = function() if S.replayIntro then S.replayIntro() end end })
+                add({ name = "Intro Scenes", sec = "Quick", sub = "Off = no cinematic and no tutorial: the menu just opens (Replay intro still plays it)", get = function() return S.pop.introOff and "OFF" or "ON", false end,
+                      fn = function() S.pop.introOff = not S.pop.introOff end })
                 add({ name = "Reset VR Rig", sec = "Quick", sub = "Rebuild the rig after changing your avatar", badge = "RUN", fn = function() if S.rigReset then S.rigReset(false) end end })
                 add({ name = "Auto-reset rig", sec = "Quick", sub = "Rebuild it by itself when you change assets", get = onoff(function() return S.rigAuto end), fn = function() S.rigAuto = not S.rigAuto end })
                 add({ name = "ESP On/Off", sec = "Quick", sub = "Toggle player ESP", get = onoff(function() return S.esp and S.esp.on end), fn = function() if S.espSet then S.espSet(not S.esp.on) end end })
@@ -39075,6 +39948,8 @@ local lt = 1 + rnd:NextNumber() * 1.4
                     add({ name = "Black hole: free roam", sec = "Quick", sub = "No cutscene cameras: move freely while it sucks up the whole map until nothing is left", badge = "START", fn = function() if S.roamStart then S.roamStart() end end })
                     add({ name = "Reset back to normal", sec = "Quick", sub = "Stops the black hole and brings the whole map back", badge = "RESET", fn = function() if S.roamReset then S.roamReset() end end })
                     add({ name = "Replay intro", sec = "Quick", sub = "Plays the dome intro and cutscene again (the menu reopens by itself)", badge = "PLAY", fn = function() if S.replayIntro then S.replayIntro() end end })
+                add({ name = "Intro Scenes", sec = "Quick", sub = "Off = no cinematic and no tutorial: the menu just opens (Replay intro still plays it)", get = function() return S.pop.introOff and "OFF" or "ON", false end,
+                      fn = function() S.pop.introOff = not S.pop.introOff end })
                     add({ name = "Lock Dome", sec = "Quick", sub = "Walk inside, the plates are a wall (Delete)", get = function() local v = S.domeLock == true return v and "ON" or "OFF", v end,
                           fn = function() if S.domeToggle then S.domeToggle() end end })
                     add({ name = "Menu Music", sec = "Quick", sub = "Music while the dome is open", get = function() local v = S.pop.noMusic ~= true return v and "ON" or "OFF", v end,
@@ -43572,10 +44447,45 @@ do
     local fails = tonumber(rd("NoVR_rjfail.txt") or "0") or 0
     if prev == "rejoin" or prev == "inner" then fails = fails + 1; wr("NoVR_rjfail.txt", tostring(fails)) end
     rejoinBad = C.isArceus == true and fails >= 2
-    if C.queue and not rejoinBad then wr("NoVR_safe.txt", "rejoin") end
+    if C.queue and not rejoinBad and not C.isPotassium then wr("NoVR_safe.txt", "rejoin") end
 end
 
-local OUTER_STUB = 'local F = "NoVR_self.lua"\nlocal src = readfile(F)\nlocal fn, e = (loadstring or load)("local NOVR_SELF = readfile(\\"NoVR_self.lua\\")\\n" .. src)\nif fn then fn() else warn("[VR Hands No-VR] " .. tostring(e)) end'
+-- What runs after the rejoin. It starts the script only once per server (the queue, the OnTeleport queue and the autoexec copy can all fire),
+-- reads the saved copy, and if that file is not there it downloads the script from GitHub instead.
+local OUTER_STUB = [=[
+local env = (getgenv and getgenv()) or _G
+local function lg(m) pcall(function() if appendfile then appendfile("NoVR_rejoin_log.txt", os.date("%X") .. "  after rejoin: " .. m .. "\n") end end) end
+if env.NoVR_StubJob == game.JobId then lg("second start ignored") return end
+env.NoVR_StubJob = game.JobId
+lg("starter ran")
+pcall(function()
+    local nm = identifyexecutor and identifyexecutor() or "unknown"
+    if writefile then writefile("NoVR_mode.txt", tostring(nm) .. "|rejoin") end
+end)
+pcall(function() if delfile and isfile and isfile("NoVR_pending.txt") then delfile("NoVR_pending.txt") end end)
+local src
+local okR, r = pcall(function() return readfile("NoVR_self.lua") end)
+if okR and type(r) == "string" and #r > 1000 then src = r end
+if not src then
+    local okH, h = pcall(function() return game:HttpGet("]=] .. UPDATE_URL .. [=[") end)
+    if okH and type(h) == "string" and #h > 1000 then src = h end
+end
+if not src then lg("no saved copy and no download") warn("[VR Hands No-VR] could not find the script after the rejoin (run it again)") return end
+lg("script text found (" .. #src .. " characters)")
+local fn, e = (loadstring or load)("local NOVR_SELF = " .. string.format("%q", src) .. "\n" .. src)
+if fn then
+    lg("compiled, starting")
+    local okX, errX = xpcall(fn, function(m) return tostring(m) .. "\n" .. debug.traceback() end)
+    if not okX then lg("ERROR: " .. tostring(errX)) warn("[VR Hands No-VR] " .. tostring(errX)) end
+else lg("did not compile: " .. tostring(e)) warn("[VR Hands No-VR] " .. tostring(e)) end
+]=]
+-- the same, for an autoexec folder: it does nothing unless a rejoin is pending (so it never touches other games)
+local AUTO_STUB = [=[
+local okP, p = pcall(function() return isfile and isfile("NoVR_pending.txt") and readfile("NoVR_pending.txt") end)
+if not okP or type(p) ~= "string" then return end
+local t = tonumber(p:match("^(%d+)"))
+if not t or os.time() - t > 240 then return end
+]=] .. OUTER_STUB
 local selfOk = false
 do
     local env = (getgenv and getgenv()) or _G
@@ -43587,17 +44497,66 @@ do
     end)
 end
 
-if C.queue and not rejoinBad then
-    C.queue(selfOk and OUTER_STUB or wrapSelf(hrs))
+-- Already rejoined? (the saved "pending" note was written in ANOTHER server a moment ago). Then this run IS the one after the rejoin:
+-- start right here instead of rejoining again. This is what makes running the script a second time work when an executor
+-- did not bring it back by itself.
+local postRejoin = false
+pcall(function()
+    local env = (getgenv and getgenv()) or _G
+    if env.isfile and env.readfile and env.isfile("NoVR_pending.txt") then
+        local t, j = tostring(env.readfile("NoVR_pending.txt")):match("^(%d+)|(.*)$")
+        t = tonumber(t)
+        if t and os.time() - t < 300 and j ~= game.JobId and game.JobId ~= "" then postRejoin = true end
+        -- the starter deletes this note the moment it runs. A note that is still here after the rejoin (or a long time later) means this
+        -- executor did NOT bring the script back: remember that, and from now on start right where you are, no rejoin.
+        if (j ~= game.JobId and game.JobId ~= "") or (t and os.time() - t >= 300) then
+            pcall(function() if env.writefile then env.writefile("NoVR_mode.txt", tostring(C.name) .. "|inline") end end)
+        end
+        if postRejoin or (t and os.time() - t >= 300) then pcall(function() if env.delfile then env.delfile("NoVR_pending.txt") end end) end
+    end
+end)
+local forceInline = false
+pcall(function()
+    local env = (getgenv and getgenv()) or _G
+    if env.isfile and env.readfile and env.isfile("NoVR_mode.txt") then
+        local nm, md = tostring(env.readfile("NoVR_mode.txt")):match("^(.-)|(%w+)")
+        forceInline = (nm == tostring(C.name) and md == "inline")
+    end
+end)
+
+if C.queue and not rejoinBad and not postRejoin and not forceInline and not C.isPotassium then
+    local env2 = (getgenv and getgenv()) or _G
+    pcall(function() if env2.writefile then env2.writefile("NoVR_pending.txt", tostring(os.time()) .. "|" .. tostring(game.JobId)) end end)
+    local stub = selfOk and OUTER_STUB or wrapSelf(hrs)
+    pcall(function() if env2.writefile then env2.writefile("NoVR_rejoin_log.txt", os.date("%X") .. "  before rejoin: executor=" .. tostring(C.name) .. " savedCopy=" .. tostring(selfOk) .. " queue=" .. tostring(C.queue ~= nil) .. "\n") end end)
+    C.queue(stub)
+    if selfOk then   -- executors with an autoexec folder (Potassium, Wave, Delta ...): a copy that only acts while a rejoin is pending
+        for _, path in ipairs({ "../autoexec/NoVR_AutoStart.lua", "../autoexecute/NoVR_AutoStart.lua", "../Autoexec/NoVR_AutoStart.lua", "autoexec/NoVR_AutoStart.lua" }) do
+            pcall(function() if env2.writefile then env2.writefile(path, AUTO_STUB) end end)
+        end
+    end
+    pcall(function()   -- some executors only accept the queue while the teleport is starting: queue it again then (the stub only runs once per server)
+        Players.LocalPlayer.OnTeleport:Connect(function() pcall(C.queue, stub) end)
+    end)
     pcall(function()
         game:GetService("StarterGui"):SetCore("SendNotification", {
             Title = "No-VR",
-            Text = "Rejoining to apply the VR hook. If the script does not come back within ~20 seconds, this executor did not re-run it after the rejoin.",
+            Text = "Rejoining to apply the VR hook. If the script does not come back within ~20 seconds, run it again: it will start right there without rejoining.",
             Duration = 10,
         })
     end)
     TeleportService:Teleport(game.PlaceId, Players.LocalPlayer)
 else
+    if C.isPotassium or forceInline then
+        pcall(function()
+            game:GetService("StarterGui"):SetCore("SendNotification", { Title = "No-VR", Text = "This executor does not bring the script back after a rejoin: starting right here instead.", Duration = 5 })
+        end)
+    end
+    if postRejoin then
+        pcall(function()
+            game:GetService("StarterGui"):SetCore("SendNotification", { Title = "No-VR", Text = "Rejoin done: starting now.", Duration = 5 })
+        end)
+    end
     -- no way to carry the script across a teleport (or the rejoin did not work last time), so just run it now
     if rejoinBad then
         pcall(function()
